@@ -7,6 +7,9 @@ import java.nio.ByteBuffer;
 public final class PlatformBridge {
     private static final Object UNSAFE;
     private static final Method INVOKE_CLEANER;
+    private static final boolean IS_CLEANROOM;
+    private static final boolean IS_LWJGL3;
+    private static final int JAVA_FEATURE_VERSION;
 
     static {
         Object unsafeObj = null;
@@ -21,12 +24,28 @@ public final class PlatformBridge {
         }
         UNSAFE = unsafeObj;
         INVOKE_CLEANER = cleanerMethod;
+        IS_CLEANROOM = hasClass("com.cleanroommc.boot.Main") || hasClass("top.outlands.foundation.LaunchHandler");
+        IS_LWJGL3 = hasClass("org.lwjgl.Version");
+        JAVA_FEATURE_VERSION = detectJavaFeatureVersion();
     }
 
     private PlatformBridge() {}
 
+    private static int detectJavaFeatureVersion() {
+        String spec = System.getProperty("java.specification.version", "1.8");
+        try {
+            if (spec.startsWith("1.")) {
+                return Integer.parseInt(spec.substring(2));
+            }
+            int dot = spec.indexOf('.');
+            return Integer.parseInt(dot > 0 ? spec.substring(0, dot) : spec);
+        } catch (NumberFormatException ignored) {
+            return 8;
+        }
+    }
+
     public static int getJavaFeatureVersion() {
-        return 8;
+        return JAVA_FEATURE_VERSION;
     }
 
     public static boolean isVirtualThreadsSupported() {
@@ -34,17 +53,16 @@ public final class PlatformBridge {
     }
 
     public static boolean isCleanroom() {
-        return hasClass("com.cleanroommc.boot.Main")
-                || hasClass("top.outlands.foundation.LaunchHandler");
+        return IS_CLEANROOM;
     }
 
     public static boolean isLwjgl3() {
-        return hasClass("org.lwjgl.Version");
+        return IS_LWJGL3;
     }
 
     public static String getRuntimeDescription() {
-        String env = isCleanroom() ? "CleanroomMC" : "Forge 1.12.2";
-        return env + " (Java " + getJavaFeatureVersion() + ")";
+        String env = IS_CLEANROOM ? "CleanroomMC" : "Forge 1.12.2";
+        return env + " (Java " + JAVA_FEATURE_VERSION + ")";
     }
 
     private static boolean hasClass(String name) {
