@@ -1,4 +1,6 @@
 package com.x4yi.x4ui.api.client.gui;
+
+import com.x4yi.x4ui.api.client.font.IFont;
 import com.x4yi.x4ui.client.gui.utils.CornerRadii;
 import com.x4yi.x4ui.client.gui.utils.Insets;
 import net.minecraft.client.Minecraft;
@@ -6,8 +8,12 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
+
 import javax.annotation.Nullable;
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 import java.util.function.Consumer;
+
 @SideOnly(Side.CLIENT)
 public interface IGraphics {
     void save();
@@ -41,8 +47,11 @@ public interface IGraphics {
     void drawTextureRegion(ResourceLocation texture, int x, int y, int width, int height, float u, float v, float uWidth, float vHeight, int texWidth, int texHeight);
     void drawNineSlice(ResourceLocation texture, int x, int y, int width, int height, Insets sliceInsets, int texWidth, int texHeight);
     void drawNineSlice(ResourceLocation texture, int x, int y, int width, int height, Insets textureInsets, Insets borderInsets, int texWidth, int texHeight, boolean fillCenter);
-    void setFont(com.x4yi.x4ui.api.client.font.IFont font);
-    com.x4yi.x4ui.api.client.font.IFont getFont();
+    void drawNineSliceRegion(ResourceLocation texture, int x, int y, int width, int height, float u, float v, float uWidth, float vHeight, Insets sliceInsets, int texWidth, int texHeight);
+    void drawTiledTexture(ResourceLocation texture, int x, int y, int width, int height, int tileWidth, int tileHeight, int tintArgb);
+    void drawCubemapPanorama(ResourceLocation[] faces, int x, int y, int width, int height, float yawDegrees, float pitchDegrees, float fovDegrees);
+    void setFont(IFont font);
+    IFont getFont();
     void resetFont();
     int drawString(String text, float x, float y, int color, boolean shadow);
     int drawStringCentered(String text, float centerX, float y, int color, boolean shadow);
@@ -59,6 +68,8 @@ public interface IGraphics {
     void renderCustom(Consumer<Minecraft> customRenderer);
     void clearDepthBuffer();
     int createBgraTexture(int width, int height);
-    void uploadBgraSubImage(int textureId, int width, int height, java.nio.ByteBuffer buffer);
-    void uploadBgraSubImage(int textureId, int width, int height, java.nio.IntBuffer buffer);
+    void uploadBgraSubImage(int textureId, int width, int height, ByteBuffer buffer);
+    void uploadBgraSubImage(int textureId, int width, int height, IntBuffer buffer);
+    void drawRawTexture(int textureId, int x, int y, int width, int height);
+    void deleteTexture(int textureId);
 }
