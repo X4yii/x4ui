@@ -5,8 +5,9 @@ import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,12 +23,14 @@ public final class UIStateBus {
     private static final class BusEntry {
         final State<?> state;
         final Scope scope;
-        @Nullable final Class<?> valueType;
+        final long ownerId;
+        @Nullable volatile Class<?> valueType;
 
-        BusEntry(State<?> state, Scope scope, @Nullable Class<?> valueType) {
+        BusEntry(State<?> state, Scope scope, @Nullable Class<?> valueType, long ownerId) {
             this.state = state;
             this.scope = scope;
             this.valueType = valueType;
+            this.ownerId = ownerId;
         }
     }
 
@@ -45,7 +48,7 @@ public final class UIStateBus {
         }
         T current = state.get();
         Class<?> type = current != null ? current.getClass() : null;
-        BusEntry previous = ENTRIES.put(key, new BusEntry(state, scope != null ? scope : Scope.SESSION, type));
+        BusEntry previous = ENTRIES.put(key, new BusEntry(state, scope != null ? scope : Scope.SESSION, type, 0L));
         if (previous != null && previous.state != null && previous.state != state) {
             previous.state.dispose();
         }
@@ -56,14 +59,29 @@ public final class UIStateBus {
         return getOrCreate(key, initialValue, Scope.SESSION);
     }
 
-    @SuppressWarnings("unchecked")
     public static <T> State<T> getOrCreate(String key, T initialValue, Scope scope) {
+        return getOrCreateInternal(key, initialValue, scope, 0L);
+    }
+
+    public static <T> State<T> getOrCreateForScreen(String key, T initialValue, long screenOwnerId) {
+        return getOrCreateInternal(key, initialValue, Scope.SCREEN, screenOwnerId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> State<T> getOrCreateInternal(String key, T initialValue, Scope scope, long ownerId) {
         if (key == null) {
             throw new IllegalArgumentException("Key must not be null");
         }
         Scope resolvedScope = scope != null ? scope : Scope.SESSION;
         Class<?> type = initialValue != null ? initialValue.getClass() : null;
-        BusEntry entry = ENTRIES.computeIfAbsent(key, k -> new BusEntry(new State<>(initialValue), resolvedScope, type));
+        BusEntry entry = ENTRIES.computeIfAbsent(key, k -> new BusEntry(new State<>(initialValue), resolvedScope, type, ownerId));
+        if (type != null) {
+            if (entry.valueType == null) {
+                entry.valueType = type;
+            } else if (!entry.valueType.isAssignableFrom(type)) {
+                throw new ClassCastException("State key '" + key + "' already registered with type " + entry.valueType.getName());
+            }
+        }
         return (State<T>) entry.state;
     }
 
@@ -71,9 +89,13 @@ public final class UIStateBus {
     public static void updateSyncedState(String key, Object value) {
         if (key == null) return;
         Class<?> type = value != null ? value.getClass() : null;
-        BusEntry entry = ENTRIES.computeIfAbsent(key, k -> new BusEntry(new State<>(value), Scope.SESSION, type));
-        if (value != null && entry.valueType != null && !entry.valueType.isInstance(value)) {
-            return;
+        BusEntry entry = ENTRIES.computeIfAbsent(key, k -> new BusEntry(new State<>(value), Scope.SESSION, type, 0L));
+        if (value != null) {
+            if (entry.valueType == null) {
+                entry.valueType = type;
+            } else if (!entry.valueType.isInstance(value)) {
+                return;
+            }
         }
         ((State<Object>) entry.state).set(value);
     }
@@ -113,20 +135,33 @@ public final class UIStateBus {
     }
 
     public static void clear() {
-        for (BusEntry entry : ENTRIES.values()) {
+        List<BusEntry> toDispose = new ArrayList<>(ENTRIES.values());
+        ENTRIES.clear();
+        for (BusEntry entry : toDispose) {
             if (entry != null && entry.state != null) {
                 entry.state.dispose();
             }
         }
-        ENTRIES.clear();
     }
 
-    public static void clearSessionStates() {
-        clearByScope(Scope.SESSION);
-    }
+    public static void clearSessionStates() { clearByScope(Scope.SESSION); }
+    public static void clearScreenStates() { clearByScope(Scope.SCREEN); }
 
-    public static void clearScreenStates() {
-        clearByScope(Scope.SCREEN);
+    public static void clearScreenStates(long screenOwnerId) {
+        if (screenOwnerId <= 0L) {
+            clearScreenStates();
+            return;
+        }
+        List<BusEntry> removed = new ArrayList<>();
+        for (Map.Entry<String, BusEntry> entry : ENTRIES.entrySet()) {
+            BusEntry val = entry.getValue();
+            if (val != null && val.scope == Scope.SCREEN && val.ownerId == screenOwnerId && ENTRIES.remove(entry.getKey(), val)) {
+                removed.add(val);
+            }
+        }
+        for (BusEntry val : removed) {
+            if (val != null && val.state != null) val.state.dispose();
+        }
     }
 
     public static String scopedKey(String namespace, String key) {
@@ -138,30 +173,30 @@ public final class UIStateBus {
     public static void clearNamespace(String namespace) {
         if (namespace == null || namespace.isEmpty()) return;
         String prefix = namespace + ":";
-        Iterator<Map.Entry<String, BusEntry>> it = ENTRIES.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, BusEntry> entry = it.next();
+        List<BusEntry> removed = new ArrayList<>();
+        for (Map.Entry<String, BusEntry> entry : ENTRIES.entrySet()) {
             if (entry.getKey().startsWith(prefix)) {
                 BusEntry val = entry.getValue();
-                if (val != null && val.state != null) {
-                    val.state.dispose();
+                if (ENTRIES.remove(entry.getKey(), val)) {
+                    removed.add(val);
                 }
-                it.remove();
             }
+        }
+        for (BusEntry val : removed) {
+            if (val != null && val.state != null) val.state.dispose();
         }
     }
 
     private static void clearByScope(Scope targetScope) {
-        Iterator<Map.Entry<String, BusEntry>> it = ENTRIES.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, BusEntry> entry = it.next();
+        List<BusEntry> removed = new ArrayList<>();
+        for (Map.Entry<String, BusEntry> entry : ENTRIES.entrySet()) {
             BusEntry val = entry.getValue();
-            if (val != null && val.scope == targetScope) {
-                if (val.state != null) {
-                    val.state.dispose();
-                }
-                it.remove();
+            if (val != null && val.scope == targetScope && ENTRIES.remove(entry.getKey(), val)) {
+                removed.add(val);
             }
+        }
+        for (BusEntry val : removed) {
+            if (val != null && val.state != null) val.state.dispose();
         }
     }
 }
