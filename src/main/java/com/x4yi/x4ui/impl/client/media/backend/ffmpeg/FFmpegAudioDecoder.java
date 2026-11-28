@@ -1,55 +1,106 @@
 package com.x4yi.x4ui.impl.client.media.backend.ffmpeg;
+
 import com.x4yi.x4ui.api.client.media.IAudioDecoder;
+import com.x4yi.x4ui.impl.client.media.MediaConfig;
 import com.x4yi.x4ui.impl.client.media.MediaManager;
 import com.x4yi.x4ui.impl.client.media.backend.OpenALAudioSink;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
+
 import java.io.File;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @SideOnly(Side.CLIENT)
 public class FFmpegAudioDecoder implements IAudioDecoder {
-    private String url;
-    private OpenALAudioSink audioSink;
+    private static final ExecutorService SEEK_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "UI-AudioSeekWorker");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private File localFile;
+    private volatile OpenALAudioSink audioSink;
     private AudioDecoderThread thread;
     private double duration = -1;
     private volatile boolean error = false;
     private volatile String errorMessage = null;
+    private volatile boolean closed = false;
+    private volatile boolean started = false;
     private float volume = 1.0f;
     private boolean muted = false;
+    private volatile double startSec = 0.0;
+    private final AtomicInteger seekGeneration = new AtomicInteger(0);
+
     @Override
     public void init(String url) throws Exception {
-        this.url = url;
-        if (MediaManager.getFfmpegExecutable() == null || !MediaManager.getFfmpegExecutable().exists()) {
+        this.localFile = FFmpegProcessHelper.verifyCacheLocalFile(url);
+        File ffmpeg = MediaManager.getFfmpegExecutable();
+        if (ffmpeg == null || !ffmpeg.exists()) {
             throw new Exception("FFmpeg executable not found.");
         }
+        try {
+            FFmpegProcessHelper.ProbeResult probe = FFmpegProcessHelper.probeVideo(ffmpeg, localFile);
+            if (probe.duration > 0.0) {
+                this.duration = probe.duration;
+            }
+        } catch (Exception ignored) {
+        }
         audioSink = new OpenALAudioSink();
-        audioSink.init(48000, 2, 16);
+        audioSink.init(MediaConfig.AUDIO_SAMPLE_RATE, MediaConfig.AUDIO_CHANNELS, MediaConfig.AUDIO_BITS_PER_SAMPLE);
         audioSink.setVolume(muted ? 0.0f : volume);
         thread = new AudioDecoderThread(startSec);
         thread.setDaemon(true);
     }
-    private volatile double startSec = 0.0;
+
     @Override
     public void seek(double timestampSec) {
-        this.startSec = Math.max(0, timestampSec);
-        AudioDecoderThread old = this.thread;
-        boolean wasAlive = old != null && old.isAlive();
-        if (wasAlive) {
-            old.stopAndJoin(1500);
-        }
-        if (audioSink != null) {
-            audioSink.flush(startSec);
-        }
-        if (wasAlive) {
-            thread = new AudioDecoderThread(startSec);
-            thread.setDaemon(true);
-            thread.start();
-        }
+        this.startSec = Math.max(0.0, timestampSec);
+        final int gen = seekGeneration.incrementAndGet();
+        final double target = this.startSec;
+        SEEK_EXECUTOR.submit(() -> {
+            while (!closed && seekGeneration.get() == gen) {
+                AudioDecoderThread old;
+                synchronized (this) {
+                    if (closed || seekGeneration.get() != gen) return;
+                    old = this.thread;
+                }
+                if (old != null && old.isAlive()) {
+                    old.stopAndJoin(MediaConfig.DECODER_JOIN_TIMEOUT_MS);
+                    if (old.isAlive()) {
+                        setError("Timed out stopping audio decoder during seek");
+                        return;
+                    }
+                }
+                synchronized (this) {
+                    if (closed || seekGeneration.get() != gen) return;
+                    if (this.thread != old && this.thread != null && this.thread.isAlive()) {
+                        continue;
+                    }
+                    if (audioSink != null) {
+                        audioSink.flush(target);
+                    }
+                    if (started && !closed) {
+                        thread = new AudioDecoderThread(target);
+                        thread.setDaemon(true);
+                        thread.start();
+                    }
+                    return;
+                }
+            }
+        });
     }
+
     @Override
-    public void start() {
+    public synchronized void start() {
+        if (closed || localFile == null) return;
+        started = true;
         if (thread == null || !thread.isAlive()) {
             thread = new AudioDecoderThread(startSec);
             thread.setDaemon(true);
@@ -59,138 +110,136 @@ public class FFmpegAudioDecoder implements IAudioDecoder {
             audioSink.start();
         }
     }
+
     @Override
-    public void pause() {
+    public synchronized void pause() {
         if (audioSink != null) {
             audioSink.pause();
         }
     }
+
     @Override
     public void close() {
-        AudioDecoderThread t = this.thread;
-        this.thread = null;
-        if (t != null) {
-            t.stopAndJoin(1500);
+        closed = true;
+        started = false;
+        seekGeneration.incrementAndGet();
+        AudioDecoderThread t;
+        OpenALAudioSink sink;
+        synchronized (this) {
+            t = this.thread;
+            this.thread = null;
+            sink = this.audioSink;
+            this.audioSink = null;
         }
-        if (audioSink != null) {
-            audioSink.close();
-            audioSink = null;
+        if (t != null) {
+            t.stopAndJoin(MediaConfig.DECODER_JOIN_TIMEOUT_MS);
+        }
+        if (sink != null) {
+            sink.close();
         }
     }
+
     @Override
     public long getCurrentAudioTimeMs() {
-        if (audioSink != null) {
-            return audioSink.getPlaybackTimeMs();
-        }
-        return -1;
+        OpenALAudioSink sink = this.audioSink;
+        return sink != null ? sink.getPlaybackTimeMs() : -1;
     }
+
     @Override
     public void setVolume(float volume) {
         this.volume = Math.max(0.0f, Math.min(1.0f, volume));
-        if (audioSink != null) {
-            audioSink.setVolume(muted ? 0.0f : this.volume);
+        OpenALAudioSink sink = this.audioSink;
+        if (sink != null) {
+            sink.setVolume(muted ? 0.0f : this.volume);
         }
     }
-    @Override
-    public float getVolume() {
-        return this.volume;
-    }
+
+    @Override public float getVolume() { return this.volume; }
+
     @Override
     public void setMuted(boolean muted) {
         this.muted = muted;
-        if (audioSink != null) {
-            audioSink.setVolume(muted ? 0.0f : this.volume);
+        OpenALAudioSink sink = this.audioSink;
+        if (sink != null) {
+            sink.setVolume(muted ? 0.0f : this.volume);
         }
     }
-    @Override
-    public boolean isMuted() {
-        return this.muted;
-    }
-    @Override
-    public double getDuration() {
-        return duration;
-    }
-    @Override
-    public boolean isError() {
-        return error;
-    }
-    @Override
-    public String getErrorMessage() {
-        return errorMessage;
-    }
+
+    @Override public boolean isMuted() { return this.muted; }
+    @Override public double getDuration() { return duration; }
+    @Override public boolean isError() { return error; }
+    @Override public String getErrorMessage() { return errorMessage; }
+
     protected void setError(String msg) {
         this.error = true;
         this.errorMessage = msg;
     }
-    private class AudioDecoderThread extends Thread {
+
+    private final class AudioDecoderThread extends Thread {
         private final AtomicBoolean running = new AtomicBoolean(true);
         private final double seekOffset;
         private volatile Process process;
-        public AudioDecoderThread(double seekOffset) {
+
+        AudioDecoderThread(double seekOffset) {
             this.seekOffset = seekOffset;
-            this.setName("X4UI-FFmpegAudioDecoder");
+            setName("UI-FFmpegAudioDecoder");
         }
-        public void stopThread() {
+
+        void stopThread() {
             running.set(false);
             Process p = this.process;
             if (p != null) {
-                p.destroy();
+                FFmpegProcessHelper.destroyQuietly(p);
             }
-            this.interrupt();
+            interrupt();
         }
-        public void stopAndJoin(long timeoutMs) {
+
+        void stopAndJoin(long timeoutMs) {
             stopThread();
-            if (this.isAlive() && Thread.currentThread() != this) {
+            if (isAlive() && Thread.currentThread() != this) {
                 try {
-                    this.join(timeoutMs);
+                    join(timeoutMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                if (this.isAlive()) {
-                    Process p = this.process;
-                    if (p != null) {
-                        p.destroyForcibly();
-                    }
+                if (isAlive()) {
+                    FFmpegProcessHelper.destroyQuietly(this.process);
                     try {
-                        this.join(500);
+                        join(500L);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
                 }
             }
         }
+
         @Override
         public void run() {
             try {
-                java.util.List<String> cmd = new java.util.ArrayList<>();
-                cmd.add(MediaManager.getFfmpegExecutable().getAbsolutePath());
+                File ffmpeg = MediaManager.getFfmpegExecutable();
+                if (ffmpeg == null || localFile == null || !running.get()) return;
+                List<String> cmd = new ArrayList<>();
+                cmd.add(ffmpeg.getAbsolutePath());
                 cmd.add("-loglevel"); cmd.add("quiet");
-                if (seekOffset > 0.05) {
+                cmd.add("-protocol_whitelist"); cmd.add("file");
+                cmd.add("-i"); cmd.add("file:" + localFile.getCanonicalPath());
+                if (seekOffset > MediaConfig.FRAME_DROP_TOLERANCE_SEC) {
                     cmd.add("-ss");
-                    cmd.add(String.format(java.util.Locale.US, "%.3f", seekOffset));
+                    cmd.add(String.format(Locale.US, "%.3f", seekOffset));
                 }
-                String trimmed = url != null ? url.trim() : "";
-                String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
-                String inputArg;
-                if (lower.startsWith("http://") || lower.startsWith("https://")) {
-                    com.x4yi.x4ui.impl.client.resource.network.SecurityUtils.validateHttpUrl(trimmed);
-                    inputArg = trimmed;
-                } else {
-                    File f = new File(trimmed).getCanonicalFile();
-                    cmd.add("-protocol_whitelist");
-                    cmd.add("file");
-                    inputArg = "file:" + f.getAbsolutePath();
-                }
-                cmd.add("-i"); cmd.add(inputArg);
+                cmd.add("-i"); cmd.add("file:" + localFile.getCanonicalPath());
                 cmd.add("-f"); cmd.add("s16le");
                 cmd.add("-acodec"); cmd.add("pcm_s16le");
-                cmd.add("-ac"); cmd.add("2");
-                cmd.add("-ar"); cmd.add("48000");
+                cmd.add("-ac"); cmd.add(String.valueOf(MediaConfig.AUDIO_CHANNELS));
+                cmd.add("-ar"); cmd.add(String.valueOf(MediaConfig.AUDIO_SAMPLE_RATE));
                 cmd.add("-vn");
                 cmd.add("-");
-                process = new ProcessBuilder(cmd).start();
-                InputStream is = process.getInputStream();
-                byte[] buffer = new byte[8192];
+                Process p = new ProcessBuilder(cmd).redirectError(FFmpegProcessHelper.getNullDevice()).start();
+                this.process = p;
+                FFmpegProcessHelper.trackProcess(p);
+                if (!running.get()) return;
+                InputStream is = p.getInputStream();
+                byte[] buffer = new byte[MediaConfig.AUDIO_BUFFER_BYTES];
                 while (running.get()) {
                     int r = is.read(buffer, 0, buffer.length);
                     if (r == -1) break;
@@ -205,12 +254,8 @@ public class FFmpegAudioDecoder implements IAudioDecoder {
                 }
             } finally {
                 Process p = this.process;
-                if (p != null) {
-                    p.destroy();
-                    if (p.isAlive()) {
-                        p.destroyForcibly();
-                    }
-                }
+                FFmpegProcessHelper.destroyQuietly(p);
+                FFmpegProcessHelper.untrackProcess(p);
             }
         }
     }

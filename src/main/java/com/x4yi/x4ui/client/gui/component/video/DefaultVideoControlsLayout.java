@@ -1,8 +1,19 @@
 package com.x4yi.x4ui.client.gui.component.video;
+
 import com.x4yi.x4ui.api.client.gui.IGraphics;
 import com.x4yi.x4ui.api.client.media.IVideoControlsLayout;
 import com.x4yi.x4ui.client.gui.component.GuiVideo;
+
+import java.util.Locale;
+
 public class DefaultVideoControlsLayout implements IVideoControlsLayout {
+    private static final int BAR_PADDING = 8;
+    private static final int GRADIENT_HEIGHT = 56;
+    private static final int MUTE_HITBOX_WIDTH = 44;
+    private static final float IDLE_HIDE_SECONDS = 2.5f;
+    private static final float FADE_IN_SPEED = 6.0f;
+    private static final float FADE_OUT_SPEED = 3.0f;
+
     private GuiVideo video;
     private float controlsAlpha = 0.0f;
     private float idleTimer = 0.0f;
@@ -10,19 +21,20 @@ public class DefaultVideoControlsLayout implements IVideoControlsLayout {
     private double scrubTargetTime = 0.0;
     private int lastMouseX = -1;
     private int lastMouseY = -1;
-    private static final int BAR_PADDING = 8;
-    private static final int CONTROLS_HEIGHT = 44;
+
     @Override
     public void attach(GuiVideo video) {
         this.video = video;
         this.controlsAlpha = 1.0f;
         this.idleTimer = 0.0f;
     }
+
     @Override
     public void detach() {
         this.video = null;
         this.isScrubbing = false;
     }
+
     @Override
     public void update(float deltaTime) {
         if (video == null) return;
@@ -31,19 +43,17 @@ public class DefaultVideoControlsLayout implements IVideoControlsLayout {
         } else {
             idleTimer = 0.0f;
         }
-        float targetAlpha = 0.0f;
-        if (isScrubbing || !video.isPlaying() || idleTimer < 2.5f) {
-            targetAlpha = 1.0f;
-        }
+        float targetAlpha = (isScrubbing || !video.isPlaying() || idleTimer < IDLE_HIDE_SECONDS) ? 1.0f : 0.0f;
         if (controlsAlpha < targetAlpha) {
-            controlsAlpha = Math.min(targetAlpha, controlsAlpha + deltaTime * 6.0f);
+            controlsAlpha = Math.min(targetAlpha, controlsAlpha + deltaTime * FADE_IN_SPEED);
         } else if (controlsAlpha > targetAlpha) {
-            controlsAlpha = Math.max(targetAlpha, controlsAlpha - deltaTime * 3.0f);
+            controlsAlpha = Math.max(targetAlpha, controlsAlpha - deltaTime * FADE_OUT_SPEED);
         }
     }
+
     @Override
     public void render(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
-        if (video == null || controlsAlpha <= 0.02f) return;
+        if (video == null) return;
         if (mouseX != lastMouseX || mouseY != lastMouseY) {
             lastMouseX = mouseX;
             lastMouseY = mouseY;
@@ -51,14 +61,14 @@ public class DefaultVideoControlsLayout implements IVideoControlsLayout {
                 idleTimer = 0.0f;
             }
         }
+        if (controlsAlpha <= 0.02f) return;
         int absX = video.getAbsoluteX();
         int absY = video.getAbsoluteY();
         int width = video.getWidth();
         int height = video.getHeight();
         gfx.pushAlpha(controlsAlpha);
-        int gradientHeight = Math.min(height, 56);
-        gfx.drawGradient(absX, absY + height - gradientHeight, width, gradientHeight, 
-                0x00000000, 0xCC0B0E17);
+        int gradH = Math.min(height, GRADIENT_HEIGHT);
+        gfx.drawGradient(absX, absY + height - gradH, width, gradH, 0x00000000, 0xCC0B0E17);
         int barX = absX + BAR_PADDING;
         int barW = Math.max(20, width - BAR_PADDING * 2);
         int barBaseY = absY + height - 28;
@@ -80,9 +90,7 @@ public class DefaultVideoControlsLayout implements IVideoControlsLayout {
         if (barHovered && duration > 0) {
             float hoverRatio = Math.max(0.0f, Math.min(1.0f, (float) (mouseX - barX) / barW));
             double hoverSec = hoverRatio * duration;
-            int hM = (int) (hoverSec / 60);
-            int hS = (int) (hoverSec % 60);
-            String hoverStr = String.format("%02d:%02d", hM, hS);
+            String hoverStr = String.format(Locale.ROOT, "%02d:%02d", (int) (hoverSec / 60), (int) (hoverSec % 60));
             int ttW = 32;
             int ttH = 12;
             int ttX = Math.max(absX, Math.min(absX + width - ttW, mouseX - ttW / 2));
@@ -92,31 +100,31 @@ public class DefaultVideoControlsLayout implements IVideoControlsLayout {
             gfx.drawString(hoverStr, ttX + 3, ttY + 2, 0xFFFFFFFF, false);
         }
         int rowY = absY + height - 20;
-        boolean isPlaying = video.isPlaying();
-        String playGlyph = isPlaying ? "||" : ">";
-        boolean playHovered = (mouseX >= absX + 8 && mouseX <= absX + 24 && mouseY >= rowY - 2 && mouseY <= rowY + 14);
-        int playColor = playHovered ? 0xFF00E5FF : 0xFFFFFFFF;
-        gfx.drawString(playGlyph, absX + 10, rowY, playColor, false);
+        String playGlyph = video.isPlaying() ? "||" : ">";
+        boolean playHovered = (mouseX >= absX + 6 && mouseX <= absX + 26 && mouseY >= rowY - 3 && mouseY <= rowY + 15);
+        gfx.drawString(playGlyph, absX + 10, rowY, playHovered ? 0xFF00E5FF : 0xFFFFFFFF, false);
         int curM = (int) (Math.max(0, current) / 60);
         int curS = (int) (Math.max(0, current) % 60);
         int durM = (duration > 0) ? (int) (duration / 60) : 0;
         int durS = (duration > 0) ? (int) (duration % 60) : 0;
-        String timeStr = String.format("%02d:%02d / %02d:%02d", curM, curS, durM, durS);
+        String timeStr = String.format(Locale.ROOT, "%02d:%02d / %02d:%02d", curM, curS, durM, durS);
         gfx.drawString(timeStr, absX + 28, rowY + 1, 0xFFD0D0D0, false);
-        int volBtnX = absX + width - 36;
-        boolean volHovered = (mouseX >= volBtnX && mouseX <= volBtnX + 28 && mouseY >= rowY - 2 && mouseY <= rowY + 14);
-        String volStr = video.isMuted() ? "[MUTE]" : String.format("[%d%%]", (int)(video.getVolume() * 100));
+        int volBtnX = absX + width - MUTE_HITBOX_WIDTH - 4;
+        boolean volHovered = (mouseX >= volBtnX && mouseX <= absX + width - 4 && mouseY >= rowY - 3 && mouseY <= rowY + 15);
+        String volStr = video.isMuted() ? "[MUTE]" : String.format(Locale.ROOT, "[%d%%]", (int) (video.getVolume() * 100));
         int volColor = volHovered ? 0xFF00E5FF : (video.isMuted() ? 0xFFFF5555 : 0xFFB0C0E0);
-        gfx.drawString(volStr, volBtnX - 10, rowY + 1, volColor, false);
+        gfx.drawString(volStr, volBtnX, rowY + 1, volColor, false);
         gfx.popAlpha();
     }
+
     private boolean isInsideVideo(int mouseX, int mouseY) {
         if (video == null) return false;
         int absX = video.getAbsoluteX();
         int absY = video.getAbsoluteY();
-        return mouseX >= absX && mouseX <= absX + video.getWidth() &&
-               mouseY >= absY && mouseY <= absY + video.getHeight();
+        return mouseX >= absX && mouseX < absX + video.getWidth()
+                && mouseY >= absY && mouseY < absY + video.getHeight();
     }
+
     @Override
     public boolean onMouseClick(int mouseX, int mouseY, int mouseButton) {
         if (video == null || controlsAlpha < 0.25f || mouseButton != 0) return false;
@@ -133,7 +141,6 @@ public class DefaultVideoControlsLayout implements IVideoControlsLayout {
                 isScrubbing = true;
                 float ratio = Math.max(0.0f, Math.min(1.0f, (float) (mouseX - barX) / barW));
                 scrubTargetTime = ratio * duration;
-                video.getMediaPlayer().seek(scrubTargetTime);
                 idleTimer = 0.0f;
                 return true;
             }
@@ -148,7 +155,7 @@ public class DefaultVideoControlsLayout implements IVideoControlsLayout {
             idleTimer = 0.0f;
             return true;
         }
-        int volBtnX = absX + width - 46;
+        int volBtnX = absX + width - MUTE_HITBOX_WIDTH - 4;
         if (mouseX >= volBtnX && mouseX <= absX + width - 4 && mouseY >= rowY - 3 && mouseY <= rowY + 15) {
             video.setMuted(!video.isMuted());
             idleTimer = 0.0f;
@@ -156,30 +163,31 @@ public class DefaultVideoControlsLayout implements IVideoControlsLayout {
         }
         return false;
     }
+
     @Override
     public boolean onMouseDrag(int mouseX, int mouseY, int mouseButton, long timeSinceLastClick) {
-        if (video == null || mouseButton != 0) return false;
-        if (isScrubbing) {
-            int absX = video.getAbsoluteX();
-            int width = video.getWidth();
-            int barX = absX + BAR_PADDING;
-            int barW = Math.max(20, width - BAR_PADDING * 2);
-            double duration = video.getMediaPlayer().getDuration();
-            if (duration > 0) {
-                float ratio = Math.max(0.0f, Math.min(1.0f, (float) (mouseX - barX) / barW));
-                scrubTargetTime = ratio * duration;
-                video.getMediaPlayer().seek(scrubTargetTime);
-                idleTimer = 0.0f;
-                return true;
-            }
+        if (video == null || mouseButton != 0 || !isScrubbing) return false;
+        int absX = video.getAbsoluteX();
+        int barX = absX + BAR_PADDING;
+        int barW = Math.max(20, video.getWidth() - BAR_PADDING * 2);
+        double duration = video.getMediaPlayer().getDuration();
+        if (duration > 0) {
+            float ratio = Math.max(0.0f, Math.min(1.0f, (float) (mouseX - barX) / barW));
+            scrubTargetTime = ratio * duration;
+            idleTimer = 0.0f;
+            return true;
         }
         return false;
     }
+
     @Override
     public boolean onMouseRelease(int mouseX, int mouseY, int state) {
         if (isScrubbing) {
             isScrubbing = false;
             idleTimer = 0.0f;
+            if (video != null) {
+                video.getMediaPlayer().seek(scrubTargetTime);
+            }
             return true;
         }
         return false;

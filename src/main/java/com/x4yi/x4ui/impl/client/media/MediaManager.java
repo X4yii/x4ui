@@ -1,12 +1,15 @@
 package com.x4yi.x4ui.impl.client.media;
+
+import com.x4yi.x4ui.common.X4UIMeta;
+import com.x4yi.x4ui.impl.client.media.backend.ffmpeg.FFmpegProcessHelper;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -14,24 +17,24 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 @SideOnly(Side.CLIENT)
 public class MediaManager {
-    private static final Logger LOGGER = LogManager.getLogger("x4ui");
     private static final AtomicBoolean mediaEngineRequired = new AtomicBoolean(false);
-    private static AtomicBoolean downloadFinished = new AtomicBoolean(false);
-    private static AtomicInteger downloadProgress = new AtomicInteger(0);
+    private static final AtomicBoolean downloadFinished = new AtomicBoolean(false);
+    private static final AtomicInteger downloadProgress = new AtomicInteger(0);
     private static volatile String downloadStatus = "";
     private static File binDir;
     private static volatile File ffmpegExecutable;
     private static volatile String ffmpegSource = "not-found";
+
     public static void requireMediaEngine() {
         if (!mediaEngineRequired.compareAndSet(false, true)) return;
-        Thread downloader = new Thread(MediaManager::downloadFFmpegProcess);
-        downloader.setName("X4UI-FFmpeg-Resolver");
+        Thread downloader = new Thread(MediaManager::downloadFFmpegProcess, "UI-FFmpeg-Resolver");
         downloader.setDaemon(true);
         downloader.start();
     }
+
     public static void setBinDir(File minecraftDir) {
         if (minecraftDir != null) {
-            binDir = new File(minecraftDir, "x4ui/bin/");
+            binDir = new File(minecraftDir, MediaConfig.BIN_DIR_RELATIVE);
         }
         resolveFFmpegExecutable();
     }
@@ -41,19 +44,19 @@ public class MediaManager {
         boolean isWindows = os.contains("win");
         String exeName = isWindows ? "ffmpeg.exe" : "ffmpeg";
 
-        String propOverride = System.getProperty("x4ui.ffmpeg.path");
+        String propOverride = System.getProperty(MediaConfig.PROP_FFMPEG_PATH);
         if (propOverride != null && !propOverride.trim().isEmpty()) {
             File f = new File(propOverride.trim());
-            if (isValidExecutable(f)) {
+            if (isVerifiedFFmpeg(f)) {
                 ffmpegExecutable = f;
                 ffmpegSource = "system-property";
                 return f;
             }
         }
-        String envOverride = System.getenv("X4UI_FFMPEG");
+        String envOverride = System.getenv(MediaConfig.ENV_FFMPEG_PATH);
         if (envOverride != null && !envOverride.trim().isEmpty()) {
             File f = new File(envOverride.trim());
-            if (isValidExecutable(f)) {
+            if (isVerifiedFFmpeg(f)) {
                 ffmpegExecutable = f;
                 ffmpegSource = "env-var";
                 return f;
@@ -66,7 +69,7 @@ public class MediaManager {
             for (String dir : dirs) {
                 if (dir == null || dir.trim().isEmpty()) continue;
                 File candidate = new File(dir.trim(), exeName);
-                if (isValidExecutable(candidate)) {
+                if (isVerifiedFFmpeg(candidate)) {
                     ffmpegExecutable = candidate;
                     ffmpegSource = "system-path";
                     return candidate;
@@ -75,7 +78,7 @@ public class MediaManager {
         }
 
         for (File candidate : getOsCandidatePaths(os, exeName)) {
-            if (isValidExecutable(candidate)) {
+            if (isVerifiedFFmpeg(candidate)) {
                 ffmpegExecutable = candidate;
                 ffmpegSource = "os-location";
                 return candidate;
@@ -84,7 +87,7 @@ public class MediaManager {
 
         if (binDir != null) {
             File fallback = new File(binDir, exeName);
-            if (isValidExecutable(fallback)) {
+            if (isVerifiedFFmpeg(fallback)) {
                 ffmpegExecutable = fallback;
                 ffmpegSource = "instance-bin";
                 return fallback;
@@ -142,13 +145,23 @@ public class MediaManager {
     }
 
     private static boolean isValidExecutable(File file) {
-        if (file == null || !file.isFile()) {
+        return file != null && file.isFile() && file.length() > MediaConfig.MIN_EXECUTABLE_BYTES && file.canExecute();
+    }
+
+    private static boolean isVerifiedFFmpeg(File file) {
+        if (!isValidExecutable(file)) {
             return false;
         }
-        if (!file.canExecute()) {
-            file.setExecutable(true);
+        try {
+            String output = FFmpegProcessHelper.runWithTimeout(
+                    Arrays.asList(file.getAbsolutePath(), "-version"),
+                    MediaConfig.FFMPEG_VERSION_TIMEOUT_SEC,
+                    true
+            );
+            return output != null && output.toLowerCase(Locale.ROOT).contains("ffmpeg version");
+        } catch (Exception e) {
+            return false;
         }
-        return file.length() > 1024 && file.canExecute();
     }
 
     public static boolean isFFmpegAvailable() {
@@ -171,33 +184,31 @@ public class MediaManager {
                 downloadStatus = "FFmpeg found (" + ffmpegSource + ")";
                 String hash = getSHA256(resolved);
                 downloadProgress.set(100);
-                LOGGER.info("[X4UI Media] FFmpeg ready ({}): {} [sha256={}]", ffmpegSource, resolved.getAbsolutePath(), hash);
+                if (X4UIMeta.getLogger() != null) {
+                    X4UIMeta.getLogger().info("[X4UI Media] FFmpeg ready ({}): {} [sha256={}]", ffmpegSource, resolved.getAbsolutePath(), hash);
+                }
             } else {
                 downloadStatus = "FFmpeg not found on OS (JCodec fallback active)";
                 downloadProgress.set(100);
-                LOGGER.warn("[X4UI Media] FFmpeg executable not found in PATH or standard OS directories; video playback will fall back to JCodec.");
+                if (X4UIMeta.getLogger() != null) {
+                    X4UIMeta.getLogger().warn("[X4UI Media] FFmpeg executable not found; video playback will fall back to JCodec.");
+                }
             }
         } catch (Exception e) {
-            LOGGER.warn("[X4UI Media] FFmpeg resolution failed: {}", e.getMessage());
+            if (X4UIMeta.getLogger() != null) {
+                X4UIMeta.getLogger().warn("[X4UI Media] FFmpeg resolution failed: {}", e.getMessage());
+            }
         } finally {
             downloadFinished.set(true);
         }
     }
-    public static boolean isDownloadFinished() {
-        return downloadFinished.get();
-    }
-    public static int getDownloadProgress() {
-        return downloadProgress.get();
-    }
-    public static String getDownloadStatus() {
-        return downloadStatus;
-    }
-    public static boolean isMediaEngineRequired() {
-        return mediaEngineRequired.get();
-    }
-    public static File getFfmpegExecutable() {
-        return ffmpegExecutable;
-    }
+
+    public static boolean isDownloadFinished() { return downloadFinished.get(); }
+    public static int getDownloadProgress() { return downloadProgress.get(); }
+    public static String getDownloadStatus() { return downloadStatus; }
+    public static boolean isMediaEngineRequired() { return mediaEngineRequired.get(); }
+    public static File getFfmpegExecutable() { return ffmpegExecutable; }
+
     private static String getSHA256(File file) {
         try (FileInputStream fis = new FileInputStream(file)) {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -207,9 +218,9 @@ public class MediaManager {
                 digest.update(byteArray, 0, bytesCount);
             }
             byte[] bytes = digest.digest();
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < bytes.length; i++) {
-                sb.append(Integer.toString((bytes[i] & 0xff) + 0x100, 16).substring(1));
+            StringBuilder sb = new StringBuilder(bytes.length * 2);
+            for (byte b : bytes) {
+                sb.append(Integer.toString((b & 0xff) + 0x100, 16).substring(1));
             }
             return sb.toString();
         } catch (Exception e) {

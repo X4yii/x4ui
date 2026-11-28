@@ -2,23 +2,34 @@ package com.x4yi.x4ui.client.gui.component;
 
 import com.x4yi.x4ui.api.client.gui.IGraphics;
 import com.x4yi.x4ui.api.client.media.IAudioDecoder;
+import com.x4yi.x4ui.impl.client.media.MediaConfig;
 import com.x4yi.x4ui.impl.client.media.MediaManager;
 import com.x4yi.x4ui.impl.client.media.MediaPipeline;
 import com.x4yi.x4ui.impl.client.media.MediaPlayer;
 import com.x4yi.x4ui.impl.client.media.backend.ffmpeg.FFmpegAudioDecoder;
 import net.minecraft.client.Minecraft;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 public class GuiAudio extends GuiComponent {
+    private String modId = MediaConfig.DEFAULT_MOD_ID;
     private String audioUrl;
     private final MediaPlayer mediaPlayer;
     private float volume = 1.0f;
     private boolean muted = false;
     private volatile boolean loading = false;
-    private String loadError = null;
+    private volatile boolean destroyed = false;
+    private volatile String loadError = null;
+    private final AtomicInteger loadGeneration = new AtomicInteger(0);
 
     public GuiAudio(int x, int y, int width, int height) {
         super(x, y, width, height);
         this.mediaPlayer = new MediaPlayer();
+    }
+
+    public GuiAudio setModId(String modId) {
+        this.modId = (modId != null && !modId.trim().isEmpty()) ? modId.trim() : MediaConfig.DEFAULT_MOD_ID;
+        return this;
     }
 
     public GuiAudio setAudioUrl(String url) {
@@ -36,9 +47,7 @@ public class GuiAudio extends GuiComponent {
         return this;
     }
 
-    public float getVolume() {
-        return volume;
-    }
+    public float getVolume() { return volume; }
 
     public GuiAudio setMuted(boolean muted) {
         this.muted = muted;
@@ -48,17 +57,9 @@ public class GuiAudio extends GuiComponent {
         return this;
     }
 
-    public boolean isMuted() {
-        return muted;
-    }
-
-    public boolean isPlaying() {
-        return mediaPlayer.isPlaying();
-    }
-
-    public MediaPlayer getMediaPlayer() {
-        return mediaPlayer;
-    }
+    public boolean isMuted() { return muted; }
+    public boolean isPlaying() { return mediaPlayer.isPlaying(); }
+    public MediaPlayer getMediaPlayer() { return mediaPlayer; }
 
     public void play() {
         if (!mediaPlayer.isPlaying()) {
@@ -70,16 +71,8 @@ public class GuiAudio extends GuiComponent {
         }
     }
 
-    public void pause() {
-        mediaPlayer.pause();
-    }
-
-    public void stop() {
-        resetAudio();
-    }
-
-    private volatile boolean destroyed = false;
-    private final java.util.concurrent.atomic.AtomicInteger loadGeneration = new java.util.concurrent.atomic.AtomicInteger(0);
+    public void pause() { mediaPlayer.pause(); }
+    public void stop() { resetAudio(); }
 
     @Override
     protected void onDestroy() {
@@ -105,9 +98,8 @@ public class GuiAudio extends GuiComponent {
         loading = true;
         loadError = null;
         final String requestedUrl = audioUrl;
-        MediaPipeline.getInstance().obtainMedia("global", requestedUrl, null).whenComplete((file, err) -> {
+        MediaPipeline.getInstance().obtainMedia(modId, requestedUrl, null).whenCompleteAsync((file, err) -> {
             if (destroyed || loadGeneration.get() != gen) {
-                loading = false;
                 return;
             }
             loading = false;
@@ -128,24 +120,26 @@ public class GuiAudio extends GuiComponent {
                     audioDecoder.close();
                     return;
                 }
-                mediaPlayer.setAudioDecoder(audioDecoder);
+                final FFmpegAudioDecoder readyAudio = audioDecoder;
                 Minecraft mc = Minecraft.getMinecraft();
-                if (mc != null) {
-                    mc.addScheduledTask(() -> {
-                        if (!destroyed && loadGeneration.get() == gen) {
-                            mediaPlayer.play();
-                        } else {
-                            mediaPlayer.stop();
-                        }
-                    });
-                } else {
+                Runnable attach = () -> {
+                    if (destroyed || loadGeneration.get() != gen) {
+                        readyAudio.close();
+                        return;
+                    }
+                    mediaPlayer.setAudioDecoder(readyAudio);
                     mediaPlayer.play();
+                };
+                if (mc != null) {
+                    mc.addScheduledTask(attach);
+                } else {
+                    attach.run();
                 }
             } catch (Exception e) {
                 if (audioDecoder != null) audioDecoder.close();
                 loadError = e.getMessage();
             }
-        });
+        }, MediaPipeline.getInstance().getInitExecutor());
     }
 
     @Override
@@ -159,7 +153,7 @@ public class GuiAudio extends GuiComponent {
             int absX = getAbsoluteX();
             int absY = getAbsoluteY();
             gfx.drawRect(absX, absY, width, height, 0x88000000);
-            gfx.drawString(err, absX + 5, absY + height / 2.0f - 4, 0xFFFF5555, true);
+            gfx.drawString(err, absX + 5, absY + height / 2.0f - 4, getTheme().getButtonDangerColor(), true);
         }
     }
 }
