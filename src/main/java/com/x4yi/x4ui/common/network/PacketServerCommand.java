@@ -1,13 +1,13 @@
 package com.x4yi.x4ui.common.network;
 
-import com.x4yi.x4ui.X4UI;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.nbt.NBTTagCompound;
-import net.minecraftforge.fml.common.network.ByteBufUtils;
 import net.minecraftforge.fml.common.network.simpleimpl.IMessage;
 import net.minecraftforge.fml.common.network.simpleimpl.IMessageHandler;
 import net.minecraftforge.fml.common.network.simpleimpl.MessageContext;
 import net.minecraftforge.fml.relauncher.Side;
+
+import java.io.IOException;
 
 public class PacketServerCommand implements IMessage {
     public static final byte CMD_OPEN_SCREEN = 0;
@@ -17,21 +17,35 @@ public class PacketServerCommand implements IMessage {
     private byte command;
     private String targetId;
     private NBTTagCompound payload;
+    private boolean valid = true;
 
     public PacketServerCommand() {}
 
     public PacketServerCommand(byte command, String targetId, NBTTagCompound payload) {
         this.command = command;
         this.targetId = targetId != null ? targetId : "";
-        this.payload = payload;
+        this.payload = payload != null ? payload.copy() : null;
     }
 
     @Override
     public void fromBytes(ByteBuf buf) {
+        if (!buf.isReadable()) {
+            this.valid = false;
+            return;
+        }
         this.command = buf.readByte();
-        this.targetId = ByteBufUtils.readUTF8String(buf);
+        this.targetId = NetworkCodec.readBoundedUtf8(buf, NetworkConfig.MAX_COMMAND_TYPE_LENGTH);
+        if (this.targetId == null || !buf.isReadable()) {
+            this.valid = false;
+            return;
+        }
         if (buf.readBoolean()) {
-            this.payload = ByteBufUtils.readTag(buf);
+            try {
+                this.payload = NetworkCodec.readBoundedTag(buf, NetworkConfig.MAX_S2C_NBT_BYTES);
+            } catch (IOException | RuntimeException e) {
+                this.valid = false;
+                this.payload = null;
+            }
         } else {
             this.payload = null;
         }
@@ -40,23 +54,17 @@ public class PacketServerCommand implements IMessage {
     @Override
     public void toBytes(ByteBuf buf) {
         buf.writeByte(command);
-        ByteBufUtils.writeUTF8String(buf, targetId != null ? targetId : "");
-        if (payload != null) {
-            buf.writeBoolean(true);
-            ByteBufUtils.writeTag(buf, payload);
-        } else {
-            buf.writeBoolean(false);
-        }
+        NetworkCodec.writeBoundedUtf8(buf, targetId, NetworkConfig.MAX_COMMAND_TYPE_LENGTH);
+        NetworkCodec.writeOptionalTag(buf, payload);
     }
 
     public static class Handler implements IMessageHandler<PacketServerCommand, IMessage> {
         @Override
         public IMessage onMessage(PacketServerCommand message, MessageContext ctx) {
-            if (ctx.side == Side.CLIENT) {
-                X4UI.proxy.handleClientCommand(message.command, message.targetId, message.payload);
+            if (ctx.side == Side.CLIENT && message.valid) {
+                UINetwork.getClientHandler().handleClientCommand(message.command, message.targetId, message.payload);
             }
             return null;
         }
     }
 }
-

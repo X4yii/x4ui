@@ -1,33 +1,28 @@
 package com.x4yi.x4ui.common.network;
 
-import com.x4yi.x4ui.X4UI;
-import io.netty.buffer.ByteBuf;
+import com.x4yi.x4ui.common.X4UIMeta;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.nbt.NBTTagCompound;
-import net.minecraftforge.fml.common.network.ByteBufUtils;
 import net.minecraftforge.fml.common.network.NetworkRegistry;
 import net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper;
 import net.minecraftforge.fml.relauncher.Side;
 
 import javax.annotation.Nullable;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Iterator;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 public final class UINetwork {
-    public static final SimpleNetworkWrapper CHANNEL = NetworkRegistry.INSTANCE.newSimpleChannel("x4ui");
+    static final SimpleNetworkWrapper CHANNEL = NetworkRegistry.INSTANCE.newSimpleChannel(X4UIMeta.MODID);
     public static final String INTERNAL_CHANNEL_KEY = "__x4ui_channel";
     public static final String ACTION_UNSUBSCRIBE_CHANNEL = "__x4ui:unsubscribe_channel";
 
     private static final class ActionEntry {
         final IServerActionHandler handler;
         final ActionGuard guard;
+
         ActionEntry(IServerActionHandler handler, @Nullable ActionGuard guard) {
             this.handler = handler;
             this.guard = guard;
@@ -37,33 +32,32 @@ public final class UINetwork {
     private static final class RpcEntry {
         final IServerRpcHandler handler;
         final ActionGuard guard;
+
         RpcEntry(IServerRpcHandler handler, @Nullable ActionGuard guard) {
             this.handler = handler;
             this.guard = guard;
         }
     }
 
-    private static final class PendingRpc {
-        final Consumer<RpcResult> callback;
-        final long expiresAtMs;
-        PendingRpc(Consumer<RpcResult> callback, long expiresAtMs) {
-            this.callback = callback;
-            this.expiresAtMs = expiresAtMs;
-        }
-    }
-
     private static final Map<String, ActionEntry> ACTION_HANDLERS = new ConcurrentHashMap<>();
     private static final Map<String, RpcEntry> RPC_HANDLERS = new ConcurrentHashMap<>();
-    private static final Map<String, Long> RATE_LIMITS = new ConcurrentHashMap<>();
-    private static final Map<Long, PendingRpc> PENDING_RPCS = new ConcurrentHashMap<>();
-    private static final AtomicLong NEXT_RPC_ID = new AtomicLong(1L);
+    private static final ActionRateLimiter RATE_LIMITER = new ActionRateLimiter();
+    private static final RpcClientTracker RPC_TRACKER = new RpcClientTracker();
 
     private static volatile boolean initialized = false;
     private static volatile boolean serverSupported = false;
     private static volatile String remoteServerVersion = null;
-    private static volatile long defaultRateLimitMs = 50L;
+    private static volatile NetworkClientHandler clientHandler = NetworkClientHandler.NOOP;
 
     private UINetwork() {}
+
+    public static void setClientHandler(@Nullable NetworkClientHandler handler) {
+        clientHandler = handler != null ? handler : NetworkClientHandler.NOOP;
+    }
+
+    static NetworkClientHandler getClientHandler() {
+        return clientHandler;
+    }
 
     public static synchronized void init() {
         if (initialized) return;
@@ -85,12 +79,26 @@ public final class UINetwork {
         });
     }
 
-    public static void setServerSupported(boolean supported, @Nullable String version) {
+    static void setServerSupported(boolean supported, @Nullable String version) {
         serverSupported = supported;
         remoteServerVersion = supported ? version : null;
         if (!supported) {
-            cancelAllPendingRpcs();
+            RPC_TRACKER.cancelAll();
         }
+    }
+
+    public static void onClientHandshakeAccepted(@Nullable String version) {
+        setServerSupported(true, version);
+    }
+
+    public static void onClientDisconnected() {
+        setServerSupported(false, null);
+    }
+
+    public static void onServerStopped() {
+        UIChannels.clearAll();
+        ClientSessionTracker.clearAll();
+        RATE_LIMITER.clearAll();
     }
 
     public static boolean isServerSupported() {
@@ -106,11 +114,11 @@ public final class UINetwork {
     }
 
     public static void setDefaultRateLimitMs(long cooldownMs) {
-        defaultRateLimitMs = Math.max(0L, cooldownMs);
+        RATE_LIMITER.setDefaultCooldownMs(cooldownMs);
     }
 
     public static long getDefaultRateLimitMs() {
-        return defaultRateLimitMs;
+        return RATE_LIMITER.getDefaultCooldownMs();
     }
 
     public static void registerActionHandler(String actionId, IServerActionHandler handler) {
@@ -150,90 +158,63 @@ public final class UINetwork {
         }
     }
 
-    public static String readBoundedUtf8(ByteBuf buf, int maxChars) {
-        int byteLen = ByteBufUtils.readVarInt(buf, 2);
-        if (byteLen < 0) return "";
-        int maxBytes = Math.max(1, maxChars) * 4;
-        if (byteLen > maxBytes || byteLen > buf.readableBytes()) {
-            int skip = Math.min(byteLen, buf.readableBytes());
-            if (skip > 0) buf.skipBytes(skip);
-            return "";
-        }
-        byte[] bytes = new byte[byteLen];
-        buf.readBytes(bytes);
-        String s = new String(bytes, StandardCharsets.UTF_8);
-        return s.length() > maxChars ? s.substring(0, maxChars) : s;
+    static boolean allowGlobalPacket(UUID playerId) {
+        return RATE_LIMITER.allowGlobal(playerId);
     }
 
-    public static boolean checkRateLimit(EntityPlayerMP player, String actionOrRpcId) {
-        if (player == null || actionOrRpcId == null) return false;
-        if (ACTION_UNSUBSCRIBE_CHANNEL.equals(actionOrRpcId)) return true;
-        long cooldown = defaultRateLimitMs;
-        if (cooldown <= 0L) return true;
-        String key = player.getUniqueID().toString() + "|" + actionOrRpcId;
-        long now = System.currentTimeMillis();
-        Long last = RATE_LIMITS.get(key);
-        if (last != null && (now - last) < cooldown) {
-            return false;
-        }
-        RATE_LIMITS.put(key, now);
-        return true;
+    static void clearRateLimits(UUID playerId) {
+        RATE_LIMITER.clearPlayer(playerId);
     }
 
-    public static void clearRateLimits(UUID playerId) {
-        if (playerId == null) return;
-        String prefix = playerId.toString() + "|";
-        RATE_LIMITS.keySet().removeIf(k -> k.startsWith(prefix));
-    }
-
-    public static void clearAllRateLimits() {
-        RATE_LIMITS.clear();
-    }
-
-    public static void dispatchActionOnServer(EntityPlayerMP player, String actionId, @Nullable NBTTagCompound data) {
+    static void dispatchActionOnServer(EntityPlayerMP player, String actionId, @Nullable NBTTagCompound data) {
         if (player == null || actionId == null || actionId.isEmpty()) return;
         ActionEntry entry = ACTION_HANDLERS.get(actionId);
         boolean containerHandles = player.openContainer instanceof IServerActionHandler;
         if (entry == null && !containerHandles) {
-            checkRateLimit(player, "__unknown__");
+            RATE_LIMITER.allowAction(player.getUniqueID(), "__unknown__");
             return;
         }
-        if (!checkRateLimit(player, actionId)) return;
-        if (containerHandles) {
-            ((IServerActionHandler) player.openContainer).onAction(player, actionId, data);
+        String rateKey = entry != null ? actionId : "__container__";
+        if (!RATE_LIMITER.allowAction(player.getUniqueID(), rateKey)) {
+            return;
         }
         if (entry != null) {
-            if (entry.guard == null || entry.guard.allow(player, data)) {
-                entry.handler.onAction(player, actionId, data);
+            if (entry.guard != null && !entry.guard.allow(player, data)) {
+                return;
             }
+            entry.handler.onAction(player, actionId, data);
+            return;
+        }
+        if (containerHandles && player.openContainer.canInteractWith(player)) {
+            ((IServerActionHandler) player.openContainer).onAction(player, actionId, data);
         }
     }
 
-    public static RpcResult dispatchRpcOnServer(EntityPlayerMP player, String rpcId, @Nullable NBTTagCompound params) {
+    static RpcResult dispatchRpcOnServer(EntityPlayerMP player, String rpcId, @Nullable NBTTagCompound params) {
         if (player == null || rpcId == null || rpcId.isEmpty()) {
-            return RpcResult.error("INVALID_REQUEST", "Missing player or rpcId");
+            return RpcResult.error(NetworkConfig.ERR_UNKNOWN_RPC, "Missing player or rpcId");
         }
         RpcEntry entry = RPC_HANDLERS.get(rpcId);
         if (entry == null) {
-            if (!checkRateLimit(player, "__unknown_rpc__")) {
-                return RpcResult.error("RATE_LIMITED", "Too many requests");
+            if (!RATE_LIMITER.allowAction(player.getUniqueID(), "__unknown_rpc__")) {
+                return RpcResult.error(NetworkConfig.ERR_RATE_LIMITED, "Too many requests");
             }
-            return RpcResult.error("UNKNOWN_RPC", "No RPC handler registered for: " + rpcId);
+            return RpcResult.error(NetworkConfig.ERR_UNKNOWN_RPC, "No RPC handler registered for: " + rpcId);
         }
-        if (!checkRateLimit(player, rpcId)) {
-            return RpcResult.error("RATE_LIMITED", "Too many requests");
+        if (!RATE_LIMITER.allowAction(player.getUniqueID(), rpcId)) {
+            return RpcResult.error(NetworkConfig.ERR_RATE_LIMITED, "Too many requests");
         }
         if (entry.guard != null && !entry.guard.allow(player, params)) {
-            return RpcResult.error("FORBIDDEN", "ActionGuard rejected request");
+            return RpcResult.error(NetworkConfig.ERR_FORBIDDEN, "ActionGuard rejected request");
         }
         try {
             RpcResult result = entry.handler.handle(player, params != null ? params : new NBTTagCompound());
             return result != null ? result : RpcResult.ok();
         } catch (Exception e) {
-            if (X4UI.getLogger() != null) {
-                X4UI.getLogger().error("RPC '{}' failed on server", rpcId, e);
+            if (X4UIMeta.getLogger() != null) {
+                X4UIMeta.getLogger().error("RPC '{}' failed on server", rpcId, e);
             }
-            return RpcResult.error("INTERNAL_ERROR", "Internal server error");
+            return RpcResult.error(NetworkConfig.ERR_INTERNAL, "Internal server error");
         }
     }
 
@@ -253,7 +234,7 @@ public final class UINetwork {
     }
 
     public static long request(String rpcId, @Nullable NBTTagCompound params, Consumer<RpcResult> callback) {
-        return request(rpcId, params, 5000L, callback);
+        return request(rpcId, params, NetworkConfig.DEFAULT_RPC_TIMEOUT_MS, callback);
     }
 
     public static long request(String rpcId, @Nullable NBTTagCompound params, long timeoutMs, Consumer<RpcResult> callback) {
@@ -261,55 +242,26 @@ public final class UINetwork {
             return -1L;
         }
         if (!serverSupported) {
-            callback.accept(RpcResult.error("NO_SERVER_SUPPORT", "Server does not have x4ui installed"));
+            callback.accept(RpcResult.error(NetworkConfig.ERR_NO_SERVER_SUPPORT, "Server does not have x4ui installed"));
             return -1L;
         }
-        long id = NEXT_RPC_ID.getAndIncrement();
-        long expires = System.currentTimeMillis() + Math.max(100L, timeoutMs);
-        PENDING_RPCS.put(id, new PendingRpc(callback, expires));
-        CHANNEL.sendToServer(PacketGuiRpc.request(id, rpcId, params));
+        long id = RPC_TRACKER.register(timeoutMs, callback);
+        if (id > 0L) {
+            CHANNEL.sendToServer(PacketGuiRpc.request(id, rpcId, params));
+        }
         return id;
     }
 
     public static void cancelPendingRpc(long requestId) {
-        if (requestId > 0L) {
-            PENDING_RPCS.remove(requestId);
-        }
-    }
-
-    public static void cancelAllPendingRpcs() {
-        if (PENDING_RPCS.isEmpty()) return;
-        List<PendingRpc> cancelled = new ArrayList<>();
-        Iterator<Map.Entry<Long, PendingRpc>> it = PENDING_RPCS.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<Long, PendingRpc> entry = it.next();
-            cancelled.add(entry.getValue());
-            it.remove();
-        }
-        RpcResult err = RpcResult.error("DISCONNECTED", "Disconnected from server");
-        for (PendingRpc pending : cancelled) {
-            pending.callback.accept(err);
-        }
+        RPC_TRACKER.cancel(requestId);
     }
 
     public static void sweepExpiredRpcs() {
-        if (PENDING_RPCS.isEmpty()) return;
-        long now = System.currentTimeMillis();
-        Iterator<Map.Entry<Long, PendingRpc>> it = PENDING_RPCS.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<Long, PendingRpc> entry = it.next();
-            if (now >= entry.getValue().expiresAtMs) {
-                it.remove();
-                entry.getValue().callback.accept(RpcResult.error("TIMEOUT", "RPC request timed out"));
-            }
-        }
+        RPC_TRACKER.sweepExpired();
     }
 
     public static void deliverRpcResult(long requestId, RpcResult result) {
-        PendingRpc pending = PENDING_RPCS.remove(requestId);
-        if (pending != null) {
-            pending.callback.accept(result);
-        }
+        RPC_TRACKER.deliver(requestId, result);
     }
 
     public static void syncState(EntityPlayerMP player, String key, Object value) {
@@ -319,8 +271,21 @@ public final class UINetwork {
     }
 
     public static void syncBatch(EntityPlayerMP player, Map<String, Object> entries) {
-        if (player != null && entries != null && !entries.isEmpty()) {
+        if (player == null || entries == null || entries.isEmpty()) return;
+        if (entries.size() <= NetworkConfig.MAX_BATCH_ENTRIES) {
             CHANNEL.sendTo(new PacketStateBatch(entries), player);
+            return;
+        }
+        Map<String, Object> chunk = new LinkedHashMap<>(NetworkConfig.MAX_BATCH_ENTRIES);
+        for (Map.Entry<String, Object> entry : entries.entrySet()) {
+            chunk.put(entry.getKey(), entry.getValue());
+            if (chunk.size() >= NetworkConfig.MAX_BATCH_ENTRIES) {
+                CHANNEL.sendTo(new PacketStateBatch(chunk), player);
+                chunk = new LinkedHashMap<>(NetworkConfig.MAX_BATCH_ENTRIES);
+            }
+        }
+        if (!chunk.isEmpty()) {
+            CHANNEL.sendTo(new PacketStateBatch(chunk), player);
         }
     }
 
@@ -355,4 +320,3 @@ public final class UINetwork {
         CHANNEL.sendTo(new PacketServerCommand(PacketServerCommand.CMD_SHOW_TOAST, "toast", tag), player);
     }
 }
-

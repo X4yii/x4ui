@@ -1,113 +1,160 @@
 package com.x4yi.x4ui.proxy;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.x4yi.x4ui.common.X4UIMeta;
+import com.x4yi.x4ui.api.client.media.MediaRegistry;
 import com.x4yi.x4ui.client.gui.ScreenRegistry;
 import com.x4yi.x4ui.client.gui.animation.GuiAnimator;
 import com.x4yi.x4ui.client.gui.base.GuiBaseContainer;
 import com.x4yi.x4ui.client.gui.base.GuiBaseScreen;
 import com.x4yi.x4ui.client.gui.bus.UIStateBus;
 import com.x4yi.x4ui.client.gui.component.GuiLabel;
+import com.x4yi.x4ui.client.gui.component.layout.FlexDirection;
 import com.x4yi.x4ui.client.gui.component.toast.GuiToast;
 import com.x4yi.x4ui.client.gui.component.toast.GuiToastManager;
+import com.x4yi.x4ui.client.gui.overlay.GuiOverlayManager;
+import com.x4yi.x4ui.client.gui.utils.Insets;
+import com.x4yi.x4ui.client.gui.utils.ThemeRegistry;
+import com.x4yi.x4ui.client.gui.utils.UIConstants;
+import com.x4yi.x4ui.common.network.NetworkConfig;
 import com.x4yi.x4ui.common.network.PacketServerCommand;
+import com.x4yi.x4ui.common.network.RpcResult;
 import com.x4yi.x4ui.common.network.UINetwork;
+import com.x4yi.x4ui.impl.client.font.FontRegistry;
 import com.x4yi.x4ui.impl.client.media.MediaManager;
+import com.x4yi.x4ui.impl.client.media.MediaPipeline;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.resources.IReloadableResourceManager;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.ModContainer;
+import net.minecraftforge.fml.common.ProgressManager;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLLoadCompleteEvent;
 import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
+import net.minecraftforge.fml.common.network.FMLNetworkEvent;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
+
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
 @SideOnly(Side.CLIENT)
 public class ClientProxy extends CommonProxy {
+    private int rpcSweepCounter = 0;
+
     @Override
     public void preInit(FMLPreInitializationEvent event) {
         super.preInit(event);
         MediaManager.setBinDir(event.getModConfigurationDirectory().getParentFile());
+        MediaRegistry.setMediaEngineActivator(MediaManager::requireMediaEngine);
         scanModMediaManifests();
-        com.x4yi.x4ui.impl.client.media.MediaPipeline.getInstance().enqueuePreloads(
-                com.x4yi.x4ui.api.client.media.MediaRegistry.getAllRegisteredMedia()
-        );
+        MediaPipeline.getInstance().enqueuePreloads(MediaRegistry.getAllRegisteredMedia());
     }
+
     private void scanModMediaManifests() {
         try {
-            for (net.minecraftforge.fml.common.ModContainer mod : net.minecraftforge.fml.common.Loader.instance().getActiveModList()) {
-                String modId = mod.getModId().toLowerCase(java.util.Locale.ROOT);
+            for (ModContainer mod : Loader.instance().getActiveModList()) {
+                String modId = mod.getModId().toLowerCase(Locale.ROOT);
                 String path = "assets/" + modId + "/x4ui/media.json";
-                java.io.InputStream is = getClass().getClassLoader().getResourceAsStream(path);
+                InputStream is = getClass().getClassLoader().getResourceAsStream(path);
                 if (is != null) {
-                    try (java.io.InputStreamReader reader = new java.io.InputStreamReader(is, "UTF-8")) {
-                        com.google.gson.JsonElement elem = new com.google.gson.JsonParser().parse(reader);
+                    try (InputStreamReader reader = new InputStreamReader(is, StandardCharsets.UTF_8)) {
+                        JsonElement elem = new JsonParser().parse(reader);
                         if (elem.isJsonArray()) {
-                            java.util.List<String> list = new java.util.ArrayList<>();
-                            for (com.google.gson.JsonElement item : elem.getAsJsonArray()) {
+                            List<String> list = new ArrayList<>();
+                            for (JsonElement item : elem.getAsJsonArray()) {
                                 if (item.isJsonPrimitive()) list.add(item.getAsString());
                             }
-                            com.x4yi.x4ui.api.client.media.MediaRegistry.registerMedia(modId, list);
+                            MediaRegistry.registerMedia(modId, list);
                         } else if (elem.isJsonObject()) {
-                            com.google.gson.JsonObject obj = elem.getAsJsonObject();
+                            JsonObject obj = elem.getAsJsonObject();
                             if (obj.has("requireFFmpeg") && obj.get("requireFFmpeg").getAsBoolean()) {
-                                com.x4yi.x4ui.api.client.media.MediaRegistry.requireFFmpeg(modId);
+                                MediaRegistry.requireFFmpeg(modId);
                             }
                             if (obj.has("videos") && obj.get("videos").isJsonArray()) {
-                                java.util.List<String> list = new java.util.ArrayList<>();
-                                for (com.google.gson.JsonElement item : obj.getAsJsonArray("videos")) {
+                                List<String> list = new ArrayList<>();
+                                for (JsonElement item : obj.getAsJsonArray("videos")) {
                                     if (item.isJsonPrimitive()) list.add(item.getAsString());
                                 }
-                                com.x4yi.x4ui.api.client.media.MediaRegistry.registerMedia(modId, list);
+                                MediaRegistry.registerMedia(modId, list);
                             }
                         }
                     } catch (Throwable t) {
-                        org.apache.logging.log4j.LogManager.getLogger("x4ui").warn("[X4UI Media] Failed to parse manifest for {}: {}", modId, t.getMessage());
+                        if (X4UIMeta.getLogger() != null) {
+                            X4UIMeta.getLogger().warn("[X4UI Media] Failed to parse manifest for {}: {}", modId, t.getMessage());
+                        }
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (X4UIMeta.getLogger() != null) {
+                X4UIMeta.getLogger().warn("[X4UI Media] Failed to scan media manifests", t);
+            }
+        }
     }
+
     @Override
     public void init(FMLInitializationEvent event) {
         super.init(event);
         MinecraftForge.EVENT_BUS.register(this);
-        MinecraftForge.EVENT_BUS.register(com.x4yi.x4ui.client.gui.overlay.GuiOverlayManager.INSTANCE);
-        MinecraftForge.EVENT_BUS.register(com.x4yi.x4ui.client.gui.component.toast.GuiToastManager.INSTANCE);
-        com.x4yi.x4ui.client.gui.overlay.GuiOverlayManager.INSTANCE.registerOverlay(com.x4yi.x4ui.client.gui.component.toast.GuiToastManager.INSTANCE);
-        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
-        if (mc != null && mc.getResourceManager() instanceof net.minecraft.client.resources.IReloadableResourceManager) {
-            ((net.minecraft.client.resources.IReloadableResourceManager) mc.getResourceManager()).registerReloadListener(com.x4yi.x4ui.impl.client.font.FontRegistry.INSTANCE);
+        MinecraftForge.EVENT_BUS.register(GuiOverlayManager.INSTANCE);
+        MinecraftForge.EVENT_BUS.register(GuiToastManager.INSTANCE);
+        GuiOverlayManager.INSTANCE.registerOverlay(GuiToastManager.INSTANCE);
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.getResourceManager() instanceof IReloadableResourceManager) {
+            ((IReloadableResourceManager) mc.getResourceManager()).registerReloadListener(FontRegistry.INSTANCE);
         }
     }
+
     @Override
     public void loadComplete(FMLLoadCompleteEvent event) {
         super.loadComplete(event);
-        java.util.List<com.x4yi.x4ui.impl.client.media.MediaPipeline.PreloadTask> tasks = 
-                com.x4yi.x4ui.impl.client.media.MediaPipeline.getInstance().getPendingPreloadTasks();
-        boolean ffmpegRequired = com.x4yi.x4ui.api.client.media.MediaRegistry.isFFmpegRequired() || !tasks.isEmpty();
+        List<MediaPipeline.PreloadTask> tasks = MediaPipeline.getInstance().getPendingPreloadTasks();
+        boolean ffmpegRequired = MediaRegistry.isFFmpegRequired() || !tasks.isEmpty();
         int totalSteps = (ffmpegRequired ? 1 : 0) + tasks.size();
         if (totalSteps > 0) {
-            net.minecraftforge.fml.common.ProgressManager.ProgressBar bar = 
-                    net.minecraftforge.fml.common.ProgressManager.push("X4UI Media Engine", totalSteps);
-            long startTime = System.currentTimeMillis();
-            long maxWaitMs = 35000;
+            ProgressManager.ProgressBar bar = ProgressManager.push("X4UI Media Engine", totalSteps);
+            long startTime = System.nanoTime();
+            long maxWaitNanos = UIConstants.PRELOAD_WAIT_TIMEOUT_MS * 1_000_000L;
             if (ffmpegRequired) {
                 bar.step("X4UI: FFmpeg Media Engine");
-                while (!MediaManager.isDownloadFinished() && (System.currentTimeMillis() - startTime < maxWaitMs)) {
-                    try { Thread.sleep(50); } catch (InterruptedException ignored) { break; }
+                while (!MediaManager.isDownloadFinished() && (System.nanoTime() - startTime < maxWaitNanos)) {
+                    try {
+                        Thread.sleep(UIConstants.PRELOAD_POLL_INTERVAL_MS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
                 }
             }
             for (int i = 0; i < tasks.size(); i++) {
-                com.x4yi.x4ui.impl.client.media.MediaPipeline.PreloadTask task = tasks.get(i);
+                MediaPipeline.PreloadTask task = tasks.get(i);
                 bar.step("X4UI: [" + task.modId + "] " + task.fileName + " (" + (i + 1) + "/" + tasks.size() + ")");
-                while (!task.finished && !task.failed && (System.currentTimeMillis() - startTime < maxWaitMs)) {
-                    try { Thread.sleep(100); } catch (InterruptedException ignored) { break; }
+                while (!task.finished && !task.failed && (System.nanoTime() - startTime < maxWaitNanos)) {
+                    try {
+                        Thread.sleep(UIConstants.PRELOAD_STALL_INTERVAL_MS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
                 }
             }
-            net.minecraftforge.fml.common.ProgressManager.pop(bar);
+            ProgressManager.pop(bar);
+            MediaPipeline.getInstance().clearPendingPreloadTasks();
         }
     }
-    private int rpcSweepCounter = 0;
 
     @SubscribeEvent
     public void onRenderTick(TickEvent.RenderTickEvent event) {
@@ -119,7 +166,7 @@ public class ClientProxy extends CommonProxy {
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase == TickEvent.Phase.END) {
-            if (++rpcSweepCounter >= 10) {
+            if (++rpcSweepCounter >= NetworkConfig.RPC_SWEEP_INTERVAL_TICKS) {
                 rpcSweepCounter = 0;
                 UINetwork.sweepExpiredRpcs();
             }
@@ -127,7 +174,17 @@ public class ClientProxy extends CommonProxy {
     }
 
     @Override
-    public void handleClientRpcResponse(long requestId, com.x4yi.x4ui.common.network.RpcResult result) {
+    public void handleClientHandshake(String serverVersion) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null) {
+            mc.addScheduledTask(() -> UINetwork.onClientHandshakeAccepted(serverVersion));
+        } else {
+            UINetwork.onClientHandshakeAccepted(serverVersion);
+        }
+    }
+
+    @Override
+    public void handleClientRpcResponse(long requestId, RpcResult result) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null) {
             mc.addScheduledTask(() -> UINetwork.deliverRpcResult(requestId, result));
@@ -135,15 +192,32 @@ public class ClientProxy extends CommonProxy {
             UINetwork.deliverRpcResult(requestId, result);
         }
     }
+
     @Override
     public void handleClientStateSync(String key, Object value) {
-        Minecraft.getMinecraft().addScheduledTask(() -> UIStateBus.updateSyncedState(key, value));
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null) {
+            mc.addScheduledTask(() -> UIStateBus.updateSyncedState(key, value));
+        }
+    }
+
+    @Override
+    public void handleClientStateBatch(Map<String, Object> entries) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null) {
+            mc.addScheduledTask(() -> {
+                for (Map.Entry<String, Object> e : entries.entrySet()) {
+                    UIStateBus.updateSyncedState(e.getKey(), e.getValue());
+                }
+            });
+        }
     }
 
     @Override
     public void handleClientCommand(byte command, String targetId, NBTTagCompound payload) {
-        Minecraft.getMinecraft().addScheduledTask(() -> {
-            Minecraft mc = Minecraft.getMinecraft();
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null) return;
+        mc.addScheduledTask(() -> {
             if (command == PacketServerCommand.CMD_OPEN_SCREEN) {
                 NBTTagCompound tag = payload != null ? payload : new NBTTagCompound();
                 GuiScreen screen = ScreenRegistry.create(targetId, tag);
@@ -164,18 +238,21 @@ public class ClientProxy extends CommonProxy {
                 NBTTagCompound tag = payload != null ? payload : new NBTTagCompound();
                 String title = tag.getString("title");
                 String message = tag.getString("message");
-                float duration = tag.hasKey("duration") ? tag.getFloat("duration") : 4.0f;
-                GuiToast toast = new GuiToast(220, 44).withDuration(duration);
-                toast.setPadding(new com.x4yi.x4ui.client.gui.utils.Insets(8));
-                toast.setFlexDirection(com.x4yi.x4ui.client.gui.component.layout.FlexDirection.VERTICAL);
-                toast.setGap(2);
+                float rawDuration = tag.hasKey("duration") ? tag.getFloat("duration") : UIConstants.DEFAULT_TOAST_DURATION;
+                float duration = Float.isFinite(rawDuration)
+                        ? Math.max(UIConstants.MIN_TOAST_DURATION, Math.min(UIConstants.MAX_TOAST_DURATION, rawDuration))
+                        : UIConstants.DEFAULT_TOAST_DURATION;
+                GuiToast toast = new GuiToast(UIConstants.DEFAULT_TOAST_WIDTH, UIConstants.DEFAULT_TOAST_HEIGHT).withDuration(duration);
+                toast.setPadding(new Insets(UIConstants.TOAST_PADDING));
+                toast.setFlexDirection(FlexDirection.VERTICAL);
+                toast.setGap(UIConstants.TOAST_GAP);
+                int textColor = ThemeRegistry.getCurrentTheme().getTextColor();
+                int subColor = ThemeRegistry.getCurrentTheme().getDisabledTextColor();
                 if (!title.isEmpty()) {
-                    GuiLabel titleLabel = new GuiLabel(0, 0, title, 0xFFFFFFFF);
-                    toast.addChild(titleLabel);
+                    toast.addChild(new GuiLabel(0, 0, title, textColor));
                 }
                 if (!message.isEmpty()) {
-                    GuiLabel msgLabel = new GuiLabel(0, 0, message, 0xFFCCCCCC);
-                    toast.addChild(msgLabel);
+                    toast.addChild(new GuiLabel(0, 0, message, subColor));
                 }
                 GuiToastManager.INSTANCE.showToast(toast);
             }
@@ -183,10 +260,18 @@ public class ClientProxy extends CommonProxy {
     }
 
     @SubscribeEvent
-    public void onClientDisconnect(net.minecraftforge.fml.common.network.FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
-        UINetwork.setServerSupported(false, null);
-        UIStateBus.clearScreenStates();
-        UIStateBus.clearSessionStates();
-        GuiAnimator.clearAnimations();
+    public void onClientDisconnect(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
+        Minecraft mc = Minecraft.getMinecraft();
+        Runnable cleanup = () -> {
+            UINetwork.onClientDisconnected();
+            UIStateBus.clearScreenStates();
+            UIStateBus.clearSessionStates();
+            GuiAnimator.clearAnimations();
+        };
+        if (mc != null) {
+            mc.addScheduledTask(cleanup);
+        } else {
+            cleanup.run();
+        }
     }
 }

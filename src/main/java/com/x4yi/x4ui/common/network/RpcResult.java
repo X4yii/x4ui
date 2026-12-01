@@ -14,11 +14,11 @@ public final class RpcResult {
         this.ok = ok;
         this.errorCode = errorCode != null ? errorCode : "";
         this.errorMessage = errorMessage != null ? errorMessage : "";
-        this.data = data != null ? data : new NBTTagCompound();
+        this.data = data != null ? data.copy() : new NBTTagCompound();
     }
 
     public static RpcResult ok() {
-        return new RpcResult(true, "", "", new NBTTagCompound());
+        return new RpcResult(true, "", "", null);
     }
 
     public static RpcResult ok(@Nullable NBTTagCompound data) {
@@ -42,7 +42,6 @@ public final class RpcResult {
     }
 
     public NBTTagCompound getData() {
-        return data;
+        return data.copy();
     }
 }
-

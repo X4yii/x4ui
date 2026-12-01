@@ -1,8 +1,10 @@
 package com.x4yi.x4ui.common.network;
 
+import com.x4yi.x4ui.common.X4UIMeta;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.PlayerEvent;
+
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,7 +15,7 @@ public final class ClientSessionTracker {
 
     private ClientSessionTracker() {}
 
-    public void markClientSupported(UUID playerId, String version) {
+    void markClientSupported(UUID playerId, String version) {
         if (playerId != null) {
             clientVersions.put(playerId, version != null ? version : "unknown");
         }
@@ -31,11 +33,11 @@ public final class ClientSessionTracker {
     public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.player instanceof EntityPlayerMP) {
             EntityPlayerMP mp = (EntityPlayerMP) event.player;
-            UINetwork.CHANNEL.sendTo(new PacketHandshake(com.x4yi.x4ui.X4UI.VERSION), mp);
+            UINetwork.CHANNEL.sendTo(new PacketHandshake(X4UIMeta.VERSION), mp);
         }
     }
 
-    public static void clearAll() {
+    static void clearAll() {
         INSTANCE.clientVersions.clear();
     }
 
@@ -49,4 +51,3 @@ public final class ClientSessionTracker {
         }
     }
 }
-
