@@ -30,6 +30,8 @@ public final class OverlayDockManager {
                 if (root == null || !root.isVisible()) {
                     continue;
                 }
+                root.requestLayout();
+                root.update(0.0f);
                 Point pt = anchor.calculate(
                         context.getGuiLeft(), context.getGuiTop(),
                         context.getXSize(), context.getYSize(),
@@ -40,7 +42,6 @@ public final class OverlayDockManager {
                 );
                 root.setX(pt.x);
                 root.setY(pt.y);
-                root.requestLayout();
                 if (anchor == ContainerAnchor.CONTAINER_TOP || anchor == ContainerAnchor.CONTAINER_BOTTOM) {
                     stackOffset += root.getWidth() + overlay.getStackSpacing();
                 } else {

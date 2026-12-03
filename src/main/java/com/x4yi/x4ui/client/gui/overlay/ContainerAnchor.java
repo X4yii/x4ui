@@ -50,6 +50,10 @@ public enum ContainerAnchor {
                 x = screenWidth - compWidth - offsetX;
                 y = screenHeight - compHeight - offsetY - stackOffset;
                 break;
+            case FULLSCREEN:
+                x = offsetX;
+                y = offsetY;
+                break;
             case SCREEN_CENTER:
             default:
                 x = (screenWidth - compWidth) / 2 + offsetX;

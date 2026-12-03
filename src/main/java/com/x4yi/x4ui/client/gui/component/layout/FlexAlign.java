@@ -4,6 +4,9 @@ public enum FlexAlign {
     START,
     CENTER,
     END,
-    STRETCH
+    STRETCH,
+    SPACE_BETWEEN,
+    SPACE_AROUND,
+    SPACE_EVENLY
 }
 
