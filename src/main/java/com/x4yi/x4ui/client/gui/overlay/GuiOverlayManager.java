@@ -1,7 +1,7 @@
 package com.x4yi.x4ui.client.gui.overlay;
 import com.x4yi.x4ui.client.gui.base.GuiBaseScreen;
 import com.x4yi.x4ui.client.gui.component.GuiComponent;
-import com.x4yi.x4ui.client.gui.utils.DefaultTheme;
+import com.x4yi.x4ui.client.gui.utils.UIConstants;
 import com.x4yi.x4ui.impl.client.gui.GLGraphics;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
@@ -109,6 +109,7 @@ public final class GuiOverlayManager {
         if (active.isEmpty()) return;
         GLGraphics gfx = GLGraphics.INSTANCE;
         for (IGuiOverlay overlay : active) {
+            gfx.reset();
             overlay.renderBackground(screen, gfx, event.getMouseX(), event.getMouseY(), event.getRenderPartialTicks());
         }
     }
@@ -118,14 +119,15 @@ public final class GuiOverlayManager {
         if (screen == null) return;
         List<IGuiOverlay> active = getActiveOverlays(screen);
         if (active.isEmpty()) return;
-        long currentTime = System.currentTimeMillis();
-        float deltaTime = 0.016f;
+        long currentTime = System.nanoTime();
+        float deltaTime = UIConstants.DEFAULT_DELTA_TIME;
         if (lastRenderTime != 0) {
-            deltaTime = (currentTime - lastRenderTime) / 1000f;
-            if (deltaTime > 0.1f) deltaTime = 0.1f;
+            deltaTime = (currentTime - lastRenderTime) / 1_000_000_000.0f;
+            if (deltaTime > UIConstants.MAX_DELTA_TIME) deltaTime = UIConstants.MAX_DELTA_TIME;
             if (deltaTime < 0) deltaTime = 0;
         }
         lastRenderTime = currentTime;
+        GuiBaseScreen.deltaTime = deltaTime;
         for (IGuiOverlay overlay : active) {
             overlay.update(screen, deltaTime);
         }
@@ -154,8 +156,10 @@ public final class GuiOverlayManager {
                     com.x4yi.x4ui.client.gui.utils.ITheme activeTheme = root.getTheme() != null ? root.getTheme() : com.x4yi.x4ui.client.gui.utils.ThemeRegistry.getCurrentTheme();
                     if (tooltipSource.getTooltipComponent() != null) {
                         activeTheme.drawTooltipComponent(gfx, tooltipSource.getTooltipComponent(), mouseX, mouseY, screen.width, screen.height);
+                        break;
                     } else if (tooltipSource.getTooltipText() != null) {
                         activeTheme.drawTooltip(gfx, getCachedTooltipLines(tooltipSource.getTooltipText()), mouseX, mouseY, screen.width, screen.height);
+                        break;
                     }
                 }
             }
@@ -200,14 +204,22 @@ public final class GuiOverlayManager {
         }
         if (button != -1) {
             if (buttonState) {
+                boolean consumed = false;
                 for (IGuiOverlay overlay : active) {
                     GuiComponent root = overlay.getRootComponent();
-                    if (root != null && root.isVisible() && root.contains(mouseX, mouseY)) {
-                        if (root.onMouseClick(mouseX, mouseY, button)) {
-                            event.setCanceled(true);
-                            return;
+                    if (root != null && root.isVisible()) {
+                        if (!consumed && root.contains(mouseX, mouseY)) {
+                            if (root.onMouseClick(mouseX, mouseY, button)) {
+                                consumed = true;
+                            }
+                        } else {
+                            root.getFocusManager().clearAllFocus();
                         }
                     }
+                }
+                if (consumed) {
+                    event.setCanceled(true);
+                    return;
                 }
             } else {
                 for (IGuiOverlay overlay : active) {
@@ -249,7 +261,7 @@ public final class GuiOverlayManager {
             }
         }
     }
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = false)
     public void onGuiOpen(GuiOpenEvent event) {
         GuiScreen nextScreen = event.getGui();
         if (currentScreen != null && currentScreen != nextScreen) {

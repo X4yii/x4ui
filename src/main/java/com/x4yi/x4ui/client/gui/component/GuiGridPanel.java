@@ -96,7 +96,7 @@ public class GuiGridPanel extends GuiScrollPanel {
         int totalH = pad.top + pad.bottom + (rows > 0 ? (rows * cellHeight + (rows - 1) * gapY) : 0);
 
         boolean needsScroll = this.height > 0 && totalH > this.height;
-        int reservedRight = needsScroll ? (this.scrollbarWidth + 6) : 0;
+        int reservedRight = needsScroll ? (this.scrollbarWidth + 4) : 0;
 
         if (needsScroll) {
             int innerWithScroll = Math.max(0, baseInnerW - reservedRight);
@@ -122,6 +122,7 @@ public class GuiGridPanel extends GuiScrollPanel {
             child.applyLayoutWidth(cellWidth);
             child.applyLayoutHeight(cellHeight);
         }
+        contentPanel.needsLayout = false;
     }
 
     @Override
@@ -138,30 +139,18 @@ public class GuiGridPanel extends GuiScrollPanel {
         }
     }
 
-    private int lastVisibleMask = -1;
-
-    private int computeVisibleSignature() {
-        int sig = 1;
-        for (GuiComponent c : contentPanel.getChildren()) {
-            sig = 31 * sig + (c.isVisible() ? 1 : 0);
-        }
-        return sig;
-    }
-
     @Override
     public void update(float deltaTime) {
-        super.update(deltaTime);
         int currentCount = contentPanel.getChildren().size();
-        int visSig = computeVisibleSignature();
-        if (gridDirty || this.width != lastGridWidth || this.height != lastGridHeight
-                || currentCount != lastChildCount || visSig != lastVisibleMask) {
+        if (gridDirty || contentPanel.needsLayout || this.width != lastGridWidth || this.height != lastGridHeight
+                || currentCount != lastChildCount) {
             layoutGrid();
             this.gridDirty = false;
             this.lastGridWidth = this.width;
             this.lastGridHeight = this.height;
             this.lastChildCount = currentCount;
-            this.lastVisibleMask = visSig;
         }
+        super.update(deltaTime);
     }
 }
 
