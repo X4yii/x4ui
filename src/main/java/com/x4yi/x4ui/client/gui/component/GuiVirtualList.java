@@ -14,6 +14,7 @@ public class GuiVirtualList<T> extends GuiScrollPanel {
     private final Function<T, GuiComponent> componentBuilder;
     private final BiConsumer<GuiComponent, T> itemBinder;
     private final int itemHeight;
+    private static final int MAX_RECYCLE_POOL = 64;
     private final Map<Integer, GuiComponent> activeComponents = new HashMap<>();
     private final Queue<GuiComponent> recyclePool = new ArrayDeque<>();
     private int lastStartIndex = -1;
@@ -42,6 +43,8 @@ public class GuiVirtualList<T> extends GuiScrollPanel {
         }
         for (GuiComponent comp : activeComponents.values()) {
             if (itemBinder != null) {
+                comp.clearFocus();
+                com.x4yi.x4ui.client.gui.animation.GuiAnimator.cancel(comp);
                 comp.setVisible(false);
                 recyclePool.offer(comp);
             } else {
@@ -66,7 +69,7 @@ public class GuiVirtualList<T> extends GuiScrollPanel {
         }
     }
     public List<T> getItems() {
-        return items;
+        return java.util.Collections.unmodifiableList(items);
     }
     public int getItemHeight() {
         return itemHeight;
@@ -92,14 +95,20 @@ public class GuiVirtualList<T> extends GuiScrollPanel {
             if (idx < startIndex || idx >= endIndex) {
                 GuiComponent comp = entry.getValue();
                 it.remove();
-                if (itemBinder != null) {
+                if (itemBinder != null && recyclePool.size() < MAX_RECYCLE_POOL) {
+                    comp.clearFocus();
+                    com.x4yi.x4ui.client.gui.animation.GuiAnimator.cancel(comp);
                     comp.setVisible(false);
                     recyclePool.offer(comp);
                 } else {
                     this.contentPanel.removeChild(comp);
                 }
             } else if (widthChanged) {
-                entry.getValue().requestLayout();
+                GuiComponent active = entry.getValue();
+                if (active.getPercentWidth() < 0.0f) {
+                    active.applyLayoutWidth(contentPanel.getWidth());
+                }
+                active.requestLayout();
             }
         }
         for (int i = startIndex; i < endIndex; i++) {
@@ -110,7 +119,11 @@ public class GuiVirtualList<T> extends GuiScrollPanel {
                     comp = recyclePool.poll();
                     comp.setVisible(true);
                     comp.setY(i * itemHeight);
+                    if (comp.getPercentWidth() < 0.0f && comp.getWidth() != contentPanel.getWidth()) {
+                        comp.applyLayoutWidth(contentPanel.getWidth());
+                    }
                     itemBinder.accept(comp, item);
+                    comp.update(0.0f);
                 } else if (componentBuilder != null) {
                     comp = componentBuilder.apply(item);
                     if (comp != null) {
@@ -119,6 +132,7 @@ public class GuiVirtualList<T> extends GuiScrollPanel {
                         if (itemBinder != null) {
                             itemBinder.accept(comp, item);
                         }
+                        comp.update(0.0f);
                     }
                 }
                 if (comp != null) {

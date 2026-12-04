@@ -15,10 +15,12 @@ import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 public class GuiToastManager implements IGuiOverlay {
     public static final GuiToastManager INSTANCE = new GuiToastManager();
     private final List<GuiToast> activeToasts = new ArrayList<>();
-    private final List<GuiToast> pendingToasts = new ArrayList<>();
+    private final Queue<GuiToast> pendingToasts = new ConcurrentLinkedQueue<>();
     private final GuiComponent rootComponent = new com.x4yi.x4ui.client.gui.component.GuiPanel(0, 0, 0, 0);
     private GuiToastManager() {}
     @Override
@@ -30,7 +32,7 @@ public class GuiToastManager implements IGuiOverlay {
         return com.x4yi.x4ui.client.gui.overlay.ContainerAnchor.FULLSCREEN;
     }
     public void showToast(GuiToast toast) {
-        pendingToasts.add(toast);
+        if (toast != null) pendingToasts.offer(toast);
     }
     private long lastHudFrameNanos = 0L;
 
@@ -38,12 +40,10 @@ public class GuiToastManager implements IGuiOverlay {
         if (pendingToasts.isEmpty() && activeToasts.isEmpty()) {
             return;
         }
-        if (!pendingToasts.isEmpty()) {
-            for (GuiToast toast : pendingToasts) {
-                rootComponent.addChild(toast);
-                activeToasts.add(toast);
-            }
-            pendingToasts.clear();
+        GuiToast nextPending;
+        while ((nextPending = pendingToasts.poll()) != null) {
+            rootComponent.addChild(nextPending);
+            activeToasts.add(nextPending);
         }
         Minecraft mc = Minecraft.getMinecraft();
         ScaledResolution sr = mc != null ? new ScaledResolution(mc) : null;

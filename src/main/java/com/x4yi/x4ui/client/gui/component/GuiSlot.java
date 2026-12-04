@@ -2,6 +2,7 @@ package com.x4yi.x4ui.client.gui.component;
 
 import com.x4yi.x4ui.api.client.gui.IGraphics;
 import com.x4yi.x4ui.client.gui.base.GuiBaseContainer;
+import com.x4yi.x4ui.client.gui.utils.UIConstants;
 import net.minecraft.inventory.Slot;
 
 public class GuiSlot extends GuiComponent {
@@ -9,7 +10,7 @@ public class GuiSlot extends GuiComponent {
     private final GuiBaseContainer containerScreen;
 
     public GuiSlot(Slot slot, GuiBaseContainer containerScreen) {
-        super(0, 0, 18, 18);
+        super(0, 0, UIConstants.DEFAULT_SLOT_SIZE, UIConstants.DEFAULT_SLOT_SIZE);
         this.slot = slot;
         this.containerScreen = containerScreen;
     }
@@ -18,16 +19,23 @@ public class GuiSlot extends GuiComponent {
         return new GuiSlot(slot, containerScreen);
     }
 
-    public Slot getSlot() {
-        return slot;
+    public static GuiSlot atContainerPosition(Slot slot, GuiBaseContainer containerScreen) {
+        GuiSlot guiSlot = new GuiSlot(slot, containerScreen);
+        if (slot != null) {
+            guiSlot.setX(slot.xPos - 1);
+            guiSlot.setY(slot.yPos - 1);
+        }
+        return guiSlot;
     }
+
+    public Slot getSlot() { return slot; }
 
     @Override
     protected void onEffectiveVisibilityChanged(boolean effectivelyVisible) {
         super.onEffectiveVisibilityChanged(effectivelyVisible);
         if (!effectivelyVisible && slot != null) {
-            slot.xPos = -9999;
-            slot.yPos = -9999;
+            slot.xPos = UIConstants.HIDDEN_SLOT_COORD;
+            slot.yPos = UIConstants.HIDDEN_SLOT_COORD;
         }
     }
 
@@ -35,15 +43,12 @@ public class GuiSlot extends GuiComponent {
     protected void onDetached() {
         super.onDetached();
         if (slot != null) {
-            slot.xPos = -9999;
-            slot.yPos = -9999;
+            slot.xPos = UIConstants.HIDDEN_SLOT_COORD;
+            slot.yPos = UIConstants.HIDDEN_SLOT_COORD;
         }
     }
 
-    @Override
-    protected void onBoundsChanged() {
-        syncSlotPosition();
-    }
+    @Override protected void onBoundsChanged() { syncSlotPosition(); }
 
     @Override
     public void update(float deltaTime) {
@@ -54,13 +59,11 @@ public class GuiSlot extends GuiComponent {
     private void syncSlotPosition() {
         if (slot == null || containerScreen == null) return;
         if (!isEffectivelyVisible() || isClippedByAncestors()) {
-            slot.xPos = -9999;
-            slot.yPos = -9999;
+            slot.xPos = UIConstants.HIDDEN_SLOT_COORD;
+            slot.yPos = UIConstants.HIDDEN_SLOT_COORD;
         } else {
-            int absX = getAbsoluteX();
-            int absY = getAbsoluteY();
-            slot.xPos = absX - containerScreen.getGuiLeft() + 1;
-            slot.yPos = absY - containerScreen.getGuiTop() + 1;
+            slot.xPos = getAbsoluteX() - containerScreen.getGuiLeft() + 1;
+            slot.yPos = getAbsoluteY() - containerScreen.getGuiTop() + 1;
         }
     }
 
@@ -85,9 +88,6 @@ public class GuiSlot extends GuiComponent {
 
     @Override
     protected void renderSelf(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
-        int absX = getAbsoluteX();
-        int absY = getAbsoluteY();
-        gfx.drawRect(absX, absY, width, height, 0x55000000);
-        gfx.drawBorder(absX, absY, width, height, 1, 0xFF333333);
+        getTheme().drawSlot(gfx, getAbsoluteX(), getAbsoluteY(), width, height);
     }
 }

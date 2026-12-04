@@ -5,10 +5,11 @@ import com.x4yi.x4ui.client.gui.input.KeyCodes;
 import com.x4yi.x4ui.client.gui.utils.ITheme;
 import com.x4yi.x4ui.common.State;
 import net.minecraft.client.Minecraft;
+
 import java.util.ArrayList;
 import java.util.List;
 
-public class GuiDropdown<T> extends GuiComponent {
+public class GuiDropdown<T> extends GuiComponent implements FocusManager.PortalPopup {
     protected State<T> state;
     protected List<T> options;
     protected boolean open = false;
@@ -25,7 +26,6 @@ public class GuiDropdown<T> extends GuiComponent {
         super(x, y, width, height);
         this.state = state;
         this.options = options != null ? new ArrayList<>(options) : new ArrayList<>();
-        this.layer = 100;
     }
 
     public static <T> GuiDropdown<T> of(State<T> state, List<T> options) {
@@ -40,39 +40,21 @@ public class GuiDropdown<T> extends GuiComponent {
         this.highlightedIndex = -1;
     }
 
-    public int getMaxVisibleItems() {
-        return maxVisibleItems;
-    }
-
-    public void setMaxVisibleItems(int maxVisibleItems) {
-        this.maxVisibleItems = Math.max(1, maxVisibleItems);
-    }
-
-    private int originalLayer = 0;
-    private boolean layerSaved = false;
-
-    public boolean isOpen() {
-        return open;
-    }
+    public int getMaxVisibleItems() { return maxVisibleItems; }
+    public void setMaxVisibleItems(int maxVisibleItems) { this.maxVisibleItems = Math.max(1, maxVisibleItems); }
+    public boolean isOpen() { return open; }
 
     public void setOpen(boolean open) {
         if (this.open != open) {
             this.open = open;
             if (open) {
-                if (!layerSaved) {
-                    this.originalLayer = this.layer;
-                    layerSaved = true;
-                }
-                this.setLayer(originalLayer + 100);
                 this.highlightedIndex = findSelectedIndex();
+                getFocusManager().registerPortal(this);
                 this.requestFocus();
             } else {
                 this.scrollOffset = 0;
                 this.highlightedIndex = -1;
-                if (layerSaved) {
-                    this.setLayer(originalLayer);
-                    layerSaved = false;
-                }
+                getFocusManager().unregisterPortal(this);
                 if (isFocused()) {
                     this.clearFocus();
                 }
@@ -80,14 +62,28 @@ public class GuiDropdown<T> extends GuiComponent {
         }
     }
 
+    @Override
+    protected void onFocusLost() {
+        if (open) {
+            open = false;
+            scrollOffset = 0;
+            highlightedIndex = -1;
+            getFocusManager().unregisterPortal(this);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        getFocusManager().unregisterPortal(this);
+    }
+
     private int findSelectedIndex() {
         if (state == null || options.isEmpty()) return -1;
         T current = state.get();
         for (int i = 0; i < options.size(); i++) {
             T opt = options.get(i);
-            if (current == null ? opt == null : current.equals(opt)) {
-                return i;
-            }
+            if (current == null ? opt == null : current.equals(opt)) return i;
         }
         return 0;
     }
@@ -110,44 +106,84 @@ public class GuiDropdown<T> extends GuiComponent {
     }
 
     @Override
-    protected boolean isMouseOver(int mouseX, int mouseY) {
-        if (super.isMouseOver(mouseX, mouseY)) return true;
-        if (open && !options.isEmpty()) {
-            int absX = getAbsoluteX();
-            int popupY = getPopupY();
-            int listHeight = getPopupHeight();
-            return mouseX >= absX && mouseX <= absX + width && mouseY >= popupY && mouseY <= popupY + listHeight;
+    protected void onEffectiveVisibilityChanged(boolean effectivelyVisible) {
+        super.onEffectiveVisibilityChanged(effectivelyVisible);
+        if (!effectivelyVisible && open) {
+            setOpen(false);
+        }
+    }
+
+    @Override public boolean isPortalOpen() { return isEffectivelyVisible() && enabled && open && !options.isEmpty(); }
+
+    @Override
+    public boolean containsPortal(int mouseX, int mouseY) {
+        if (!isPortalOpen()) return false;
+        int absX = getAbsoluteX();
+        int popupY = getPopupY();
+        int listHeight = getPopupHeight();
+        return mouseX >= absX && mouseX < absX + width && mouseY >= popupY && mouseY < popupY + listHeight;
+    }
+
+    @Override
+    public void renderPortal(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
+        if (!isPortalOpen()) return;
+        com.x4yi.x4ui.api.client.font.IFont prevFont = gfx.getFont();
+        gfx.setFont(getFont());
+        try {
+            drawPopup(gfx, mouseX, mouseY);
+        } finally {
+            gfx.setFont(prevFont);
+        }
+    }
+
+    @Override
+    public boolean onPortalClick(int mouseX, int mouseY, int mouseButton) {
+        if (!isPortalOpen() || mouseButton != 0 || !containsPortal(mouseX, mouseY)) return false;
+        int popupY = getPopupY();
+        int visibleCount = Math.min(options.size() - scrollOffset, maxVisibleItems);
+        int relIdx = (mouseY - popupY) / itemHeight;
+        if (relIdx >= 0 && relIdx < visibleCount) {
+            int clickedIndex = scrollOffset + relIdx;
+            if (clickedIndex >= 0 && clickedIndex < options.size()) {
+                if (state != null) state.set(options.get(clickedIndex));
+                setOpen(false);
+                return true;
+            }
         }
         return false;
+    }
+
+    @Override
+    public boolean onPortalScroll(int mouseX, int mouseY, int wheel) {
+        if (!isPortalOpen() || options.size() <= maxVisibleItems || !containsPortal(mouseX, mouseY)) return false;
+        int maxOffset = options.size() - maxVisibleItems;
+        int direction = (wheel > 0) ? -1 : 1;
+        scrollOffset = Math.max(0, Math.min(maxOffset, scrollOffset + direction));
+        return true;
     }
 
     private int resolveBgColor() {
         if (bgColor != 0) return bgColor;
         ITheme t = getTheme();
-        return t != null ? t.getTextInputBackgroundColor() : 0xFF16161E;
+        return t.getTextInputBackgroundColor();
     }
 
     private int resolveBorderColor() {
         if (borderColor != 0) return borderColor;
         ITheme t = getTheme();
-        return t != null ? t.getTextInputBorderColor() : 0xFF2C2C36;
+        return t.getTextInputBorderColor();
     }
 
     private int resolveTextColor() {
         if (textColor != 0) return textColor;
         ITheme t = getTheme();
-        return t != null ? t.getTextColor() : 0xFFFFFFFF;
+        return t.getTextInputTextColor();
     }
 
     private int resolveHoverColor() {
         if (hoverColor != 0) return hoverColor;
         ITheme t = getTheme();
-        return t != null ? t.getButtonHoverColor() : 0xFF2C2C36;
-    }
-
-    private int resolveAccentColor() {
-        ITheme t = getTheme();
-        return t != null ? t.getPrimaryColor() : 0xFF64B5F6;
+        return t.getButtonHoverColor();
     }
 
     @Override
@@ -168,14 +204,6 @@ public class GuiDropdown<T> extends GuiComponent {
         gfx.drawString(open ? (opensUpward() ? "▼" : "▲") : "▼", absX + width - 12, absY + (height - fontHeight) / 2.0f, txt, false);
     }
 
-    @Override
-    protected void renderChildren(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
-        super.renderChildren(gfx, mouseX, mouseY, partialTicks);
-        if (open && !options.isEmpty()) {
-            drawPopup(gfx, mouseX, mouseY);
-        }
-    }
-
     protected void drawPopup(IGraphics gfx, int mouseX, int mouseY) {
         int absX = getAbsoluteX();
         int popupY = getPopupY();
@@ -194,7 +222,7 @@ public class GuiDropdown<T> extends GuiComponent {
             if (optIdx >= options.size()) break;
             T opt = options.get(optIdx);
             int itemY = popupY + i * itemHeight;
-            boolean hovered = mouseX >= absX && mouseX <= absX + width && mouseY >= itemY && mouseY <= itemY + itemHeight;
+            boolean hovered = mouseX >= absX && mouseX < absX + width && mouseY >= itemY && mouseY < itemY + itemHeight;
             if (hovered || optIdx == highlightedIndex) {
                 gfx.drawRect(absX + 1, itemY, width - 2, itemHeight, hover);
             }
@@ -206,60 +234,35 @@ public class GuiDropdown<T> extends GuiComponent {
             int trackX = absX + width - 3;
             int thumbHeight = Math.max(6, (int) ((float) maxVisibleItems / options.size() * listHeight));
             int thumbY = popupY + (int) ((float) scrollOffset / maxOffset * (listHeight - thumbHeight));
-            gfx.drawRect(trackX, thumbY, 2, thumbHeight, resolveAccentColor());
+            gfx.drawRect(trackX, thumbY, 2, thumbHeight, getTheme().getPrimaryColor());
         }
     }
 
     @Override
     public boolean onMouseClick(int mouseX, int mouseY, int mouseButton) {
         if (!visible || !enabled) return false;
-        int absX = getAbsoluteX();
-        if (open) {
-            int popupY = getPopupY();
-            int listHeight = getPopupHeight();
-            if (mouseX >= absX && mouseX <= absX + width && mouseY >= popupY && mouseY <= popupY + listHeight) {
-                int clickedIndex = scrollOffset + (mouseY - popupY) / itemHeight;
-                if (clickedIndex >= 0 && clickedIndex < options.size()) {
-                    if (state != null) {
-                        state.set(options.get(clickedIndex));
-                    }
-                    setOpen(false);
-                    return true;
-                }
-            } else if (!super.isMouseOver(mouseX, mouseY)) {
-                setOpen(false);
-                return false;
-            }
+        if (mouseButton == 0 && open && onPortalClick(mouseX, mouseY, mouseButton)) {
+            return true;
         }
-        if (super.isMouseOver(mouseX, mouseY)) {
+        if (mouseButton == 0 && super.isMouseOver(mouseX, mouseY)) {
             setOpen(!open);
             return true;
+        }
+        if (open) {
+            setOpen(false);
         }
         return super.onMouseClick(mouseX, mouseY, mouseButton);
     }
 
     @Override
     public boolean onMouseScroll(int mouseX, int mouseY, int wheel) {
-        if (!visible || !enabled || !open || options.size() <= maxVisibleItems) {
-            return super.onMouseScroll(mouseX, mouseY, wheel);
-        }
-        int absX = getAbsoluteX();
-        int popupY = getPopupY();
-        int listHeight = getPopupHeight();
-        if (mouseX >= absX && mouseX <= absX + width && mouseY >= popupY && mouseY <= popupY + listHeight) {
-            int maxOffset = options.size() - maxVisibleItems;
-            int direction = (wheel > 0) ? -1 : 1;
-            scrollOffset = Math.max(0, Math.min(maxOffset, scrollOffset + direction));
-            return true;
-        }
+        if (onPortalScroll(mouseX, mouseY, wheel)) return true;
         return super.onMouseScroll(mouseX, mouseY, wheel);
     }
 
     @Override
     public boolean onKeyPress(char typedChar, int keyCode) {
-        if (!visible || !enabled || !open) {
-            return super.onKeyPress(typedChar, keyCode);
-        }
+        if (!visible || !enabled || !open) return super.onKeyPress(typedChar, keyCode);
         if (keyCode == KeyCodes.ESCAPE) {
             setOpen(false);
             return true;
@@ -275,7 +278,7 @@ public class GuiDropdown<T> extends GuiComponent {
             ensureHighlightedVisible();
             return true;
         }
-        if (keyCode == KeyCodes.ENTER) {
+        if (keyCode == KeyCodes.ENTER || keyCode == KeyCodes.NUMPAD_ENTER) {
             if (highlightedIndex >= 0 && highlightedIndex < options.size() && state != null) {
                 state.set(options.get(highlightedIndex));
             }

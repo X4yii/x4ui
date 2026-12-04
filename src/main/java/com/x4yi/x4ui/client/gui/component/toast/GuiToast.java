@@ -1,8 +1,8 @@
 package com.x4yi.x4ui.client.gui.component.toast;
 import com.x4yi.x4ui.client.gui.component.GuiComponent;
 import com.x4yi.x4ui.client.gui.component.GuiPanel;
-import com.x4yi.x4ui.api.client.gui.IGraphics;
-import net.minecraft.client.renderer.GlStateManager;
+import com.x4yi.x4ui.client.gui.utils.ITheme;
+import com.x4yi.x4ui.client.gui.utils.UIConstants;
 public class GuiToast extends GuiPanel {
     protected float duration = 5.0f;
     protected float aliveTime = 0.0f;
@@ -20,17 +20,13 @@ public class GuiToast extends GuiPanel {
     public float currentBaseY = Float.NaN;
     public GuiToast(int width, int height) {
         super(0, 0, width, height);
-        this.setCornerRadius(6);
-        this.setBorderWidth(1);
-        this.setBackgroundColor(0xEE121420);
-        this.setBorderColor(0xFF2A2D3D);
+        this.themedCard = true;
+        this.setCornerRadius(UIConstants.TOAST_BORDER_RADIUS);
+        this.setBorderWidth(UIConstants.CARD_BORDER_WIDTH);
     }
     @Override
     protected void onAttached(GuiComponent parent) {
         super.onAttached(parent);
-        com.x4yi.x4ui.client.gui.utils.ITheme theme = getTheme();
-        this.setBackgroundColor(theme.getCardBackgroundColor());
-        this.setBorderColor(theme.getCardBorderColor());
     }
     public GuiToast withDuration(float seconds) { this.duration = seconds; return this; }
     public GuiToast withAnchor(ToastAnchor anchor) { this.anchor = anchor; return this; }
