@@ -2,12 +2,8 @@ package com.x4yi.x4ui.client.gui.component;
 import com.x4yi.x4ui.api.client.gui.IGraphics;
 import com.x4yi.x4ui.client.gui.component.image.NineSliceConfig;
 import com.x4yi.x4ui.client.gui.utils.Insets;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.ThreadDownloadImageData;
-import net.minecraft.client.renderer.texture.ITextureObject;
+import com.x4yi.x4ui.impl.client.resource.RemoteImageLoader;
 import net.minecraft.util.ResourceLocation;
-import java.io.File;
-import java.util.Locale;
 public class GuiImage extends GuiComponent {
     private ResourceLocation texture;
     private String url;
@@ -99,26 +95,24 @@ public class GuiImage extends GuiComponent {
         return setResource(location);
     }
     public GuiImage setUrl(String url) {
-        this.url = url;
         if (url == null || url.trim().isEmpty()) {
+            this.url = null;
             this.texture = null;
             return this;
         }
-        String sanitizedUrl = url.replaceAll("[^a-zA-Z0-9_.-]", "_").toLowerCase(Locale.ROOT);
-        if (sanitizedUrl.length() > 64) {
-            sanitizedUrl = Integer.toHexString(url.hashCode()) + "_" + sanitizedUrl.substring(sanitizedUrl.length() - 32);
+        final String requestedUrl = url.trim();
+        this.url = requestedUrl;
+        ResourceLocation cached = RemoteImageLoader.getCached(requestedUrl);
+        if (cached != null) {
+            this.texture = cached;
+            return this;
         }
-        this.texture = new ResourceLocation("x4ui", "downloaded_images/" + sanitizedUrl);
-        if (mc != null && mc.getTextureManager() != null) {
-            ITextureObject existing = mc.getTextureManager().getTexture(texture);
-            if (existing == null) {
-                File cacheDir = new File(Minecraft.getMinecraft().mcDataDir, "x4ui/cache/images");
-                if (!cacheDir.exists()) cacheDir.mkdirs();
-                File cacheFile = new File(cacheDir, sanitizedUrl + ".png");
-                ThreadDownloadImageData image = new ThreadDownloadImageData(cacheFile, url, null, null);
-                mc.getTextureManager().loadTexture(texture, image);
+        this.texture = null;
+        RemoteImageLoader.loadAsync(requestedUrl, loc -> {
+            if (!isDestroyed() && requestedUrl.equals(this.url)) {
+                this.texture = loc;
             }
-        }
+        });
         return this;
     }
     public GuiImage withUrl(String url) {
@@ -181,7 +175,7 @@ public class GuiImage extends GuiComponent {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        // Do not delete shared cached URL textures from TextureManager, as other GuiImage instances may reference them.
         texture = null;
+        url = null;
     }
 }

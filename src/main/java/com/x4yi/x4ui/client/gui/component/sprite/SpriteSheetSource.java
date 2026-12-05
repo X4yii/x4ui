@@ -22,8 +22,8 @@ public class SpriteSheetSource implements ISpriteSource {
         this.textureHeight = Math.max(1, textureHeight);
         this.frameWidth = Math.max(1, frameWidth);
         this.frameHeight = Math.max(1, frameHeight);
-        this.startX = Math.max(0, startX);
-        this.startY = Math.max(0, startY);
+        this.startX = Math.max(0, Math.min(this.textureWidth - 1, startX));
+        this.startY = Math.max(0, Math.min(this.textureHeight - 1, startY));
         int cols = (this.textureWidth - this.startX) / this.frameWidth;
         this.columns = Math.max(1, cols);
         int maxPossibleFrames = this.columns * Math.max(1, (this.textureHeight - this.startY) / this.frameHeight);

@@ -169,9 +169,17 @@ public class GuiSprite extends GuiComponent implements IAnimatable {
         super.update(deltaTime);
         if (uvScrollSpeedU != 0.0f) {
             uvScrollU += uvScrollSpeedU * deltaTime;
+            if (source != null && getTotalFrames() > 0) {
+                int texW = Math.max(1, source.getTextureWidth(currentFrame));
+                uvScrollU = ((uvScrollU % texW) + texW) % texW;
+            }
         }
         if (uvScrollSpeedV != 0.0f) {
             uvScrollV += uvScrollSpeedV * deltaTime;
+            if (source != null && getTotalFrames() > 0) {
+                int texH = Math.max(1, source.getTextureHeight(currentFrame));
+                uvScrollV = ((uvScrollV % texH) + texH) % texH;
+            }
         }
         int totalFrames = getTotalFrames();
         if (!playing || totalFrames <= 1 || fps <= 0 || loopMode == LoopMode.MANUAL) {
@@ -179,10 +187,15 @@ public class GuiSprite extends GuiComponent implements IAnimatable {
         }
         elapsedTime += deltaTime;
         float frameDuration = 1.0f / fps;
-        while (elapsedTime >= frameDuration) {
+        int steps = 0;
+        while (elapsedTime >= frameDuration && steps < com.x4yi.x4ui.client.gui.utils.UIConstants.MAX_SPRITE_CATCHUP_STEPS) {
             elapsedTime -= frameDuration;
             advanceFrame(totalFrames);
+            steps++;
             if (!playing) break;
+        }
+        if (elapsedTime >= frameDuration) {
+            elapsedTime = elapsedTime % frameDuration;
         }
     }
     private void advanceFrame(int totalFrames) {

@@ -4,13 +4,14 @@ import com.x4yi.x4ui.api.client.gui.IGraphics;
 import com.x4yi.x4ui.client.gui.component.layout.DockSide;
 import com.x4yi.x4ui.client.gui.utils.BorderSides;
 import com.x4yi.x4ui.client.gui.utils.CornerRadii;
+
 import java.awt.Rectangle;
+import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Collections;
 import java.util.List;
 
 public class GuiUnionPanel extends GuiPanel {
-
     private static final DockSide[] ALL_SIDES = DockSide.values();
 
     public static final class WingEntry {
@@ -27,6 +28,7 @@ public class GuiUnionPanel extends GuiPanel {
 
     private final List<WingEntry> wings = new ArrayList<>();
     private final List<int[]> scratchIntervals = new ArrayList<>(4);
+    private final int[] scratchBounds = new int[4];
 
     public GuiUnionPanel(int x, int y, int width, int height) {
         super(x, y, width, height);
@@ -43,57 +45,64 @@ public class GuiUnionPanel extends GuiPanel {
     public GuiUnionPanel attachWing(DockSide side, GuiPanel wing, int offsetAlongEdge) {
         if (side == null || wing == null) return this;
         wing.setSuppressChrome(true);
+        wing.setParent(this);
+        wing.onAttached(this);
         wings.add(new WingEntry(side, wing, offsetAlongEdge));
-        addChild(wing);
         positionWings();
         return this;
     }
 
     public void detachWing(GuiPanel wing) {
         if (wing == null) return;
-        wings.removeIf(e -> e.wing == wing);
-        wing.setSuppressChrome(false);
-        removeChild(wing);
+        if (wings.removeIf(e -> e.wing == wing)) {
+            getFocusManager().clearDangling(wing);
+            wing.setSuppressChrome(false);
+            wing.destroy();
+            wing.onDetached();
+            wing.setParent(null);
+        }
     }
 
-    public List<WingEntry> getWings() {
-        return wings;
-    }
-
-    private static boolean isActiveWing(GuiPanel w) {
-        return w.isVisible() && w.getWidth() > 0 && w.getHeight() > 0;
-    }
+    public List<WingEntry> getWings() { return Collections.unmodifiableList(wings); }
 
     public void positionWings() {
-        for (WingEntry entry : wings) {
+        for (int i = 0; i < wings.size(); i++) {
+            WingEntry entry = wings.get(i);
             GuiPanel w = entry.wing;
             if (!w.isVisible()) continue;
             switch (entry.side) {
-                case LEFT:
-                    w.setX(-w.getWidth());
-                    w.setY(entry.offset);
-                    break;
-                case RIGHT:
-                    w.setX(this.width);
-                    w.setY(entry.offset);
-                    break;
-                case TOP:
-                    w.setX(entry.offset);
-                    w.setY(-w.getHeight());
-                    break;
-                case BOTTOM:
-                    w.setX(entry.offset);
-                    w.setY(this.height);
-                    break;
+                case LEFT:   w.setX(-w.getWidth()); w.setY(entry.offset); break;
+                case RIGHT:  w.setX(this.width); w.setY(entry.offset); break;
+                case TOP:    w.setX(entry.offset); w.setY(-w.getHeight()); break;
+                case BOTTOM: w.setX(entry.offset); w.setY(this.height); break;
             }
         }
     }
 
     @Override
+    protected void invalidateAbs() {
+        super.invalidateAbs();
+        for (int i = 0; i < wings.size(); i++) {
+            wings.get(i).wing.invalidateAbs();
+        }
+    }
+
+    @Override
     public void update(float deltaTime) {
-        positionWings();
         super.update(deltaTime);
         positionWings();
+        for (int i = 0; i < wings.size(); i++) {
+            wings.get(i).wing.update(deltaTime);
+        }
+        positionWings();
+    }
+
+    @Override
+    public void destroy() {
+        super.destroy();
+        for (int i = 0; i < wings.size(); i++) {
+            wings.get(i).wing.destroy();
+        }
     }
 
     private void accumulateUnionBounds(int[] bounds) {
@@ -103,8 +112,9 @@ public class GuiUnionPanel extends GuiPanel {
         if (absY < bounds[1]) bounds[1] = absY;
         if (absX + width > bounds[2]) bounds[2] = absX + width;
         if (absY + height > bounds[3]) bounds[3] = absY + height;
-        for (WingEntry entry : wings) {
-            if (!isActiveWing(entry.wing)) continue;
+        for (int i = 0; i < wings.size(); i++) {
+            WingEntry entry = wings.get(i);
+            if (!UnionGeometry.isActiveWing(entry.wing)) continue;
             if (entry.wing instanceof GuiUnionPanel) {
                 ((GuiUnionPanel) entry.wing).accumulateUnionBounds(bounds);
             } else {
@@ -121,192 +131,147 @@ public class GuiUnionPanel extends GuiPanel {
     public Rectangle getUnionBounds() {
         int absX = getAbsoluteX();
         int absY = getAbsoluteY();
-        int[] b = new int[] { absX, absY, absX + width, absY + height };
-        accumulateUnionBounds(b);
-        return new Rectangle(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+        scratchBounds[0] = absX;
+        scratchBounds[1] = absY;
+        scratchBounds[2] = absX + width;
+        scratchBounds[3] = absY + height;
+        accumulateUnionBounds(scratchBounds);
+        return new Rectangle(scratchBounds[0], scratchBounds[1], scratchBounds[2] - scratchBounds[0], scratchBounds[3] - scratchBounds[1]);
     }
 
     @Override
     protected boolean isClippedBy(IGraphics gfx) {
-        int minX = getAbsoluteX();
-        int minY = getAbsoluteY();
-        int maxX = minX + width;
-        int maxY = minY + height;
-        for (WingEntry entry : wings) {
-            if (!isActiveWing(entry.wing)) continue;
-            if (entry.wing instanceof GuiUnionPanel) {
-                Rectangle sub = ((GuiUnionPanel) entry.wing).getUnionBounds();
-                minX = Math.min(minX, sub.x);
-                minY = Math.min(minY, sub.y);
-                maxX = Math.max(maxX, sub.x + sub.width);
-                maxY = Math.max(maxY, sub.y + sub.height);
-            } else {
-                int wx = entry.wing.getAbsoluteX();
-                int wy = entry.wing.getAbsoluteY();
-                minX = Math.min(minX, wx);
-                minY = Math.min(minY, wy);
-                maxX = Math.max(maxX, wx + entry.wing.getWidth());
-                maxY = Math.max(maxY, wy + entry.wing.getHeight());
-            }
-        }
-        return gfx.isClipped(minX, minY, maxX - minX, maxY - minY);
+        int absX = getAbsoluteX();
+        int absY = getAbsoluteY();
+        scratchBounds[0] = absX;
+        scratchBounds[1] = absY;
+        scratchBounds[2] = absX + width;
+        scratchBounds[3] = absY + height;
+        accumulateUnionBounds(scratchBounds);
+        return gfx.isClipped(scratchBounds[0], scratchBounds[1], scratchBounds[2] - scratchBounds[0], scratchBounds[3] - scratchBounds[1]);
     }
 
     @Override
     protected boolean isMouseOver(int mouseX, int mouseY) {
         if (super.isMouseOver(mouseX, mouseY)) return true;
-        for (WingEntry entry : wings) {
-            if (isActiveWing(entry.wing) && entry.wing.isMouseOver(mouseX, mouseY)) {
-                return true;
-            }
+        for (int i = 0; i < wings.size(); i++) {
+            GuiPanel w = wings.get(i).wing;
+            if (UnionGeometry.isActiveWing(w) && w.isMouseOver(mouseX, mouseY)) return true;
         }
         return false;
     }
 
-    private CornerRadii computeEffectiveMainRadii() {
-        CornerRadii r = this.cornerRadii;
-        for (WingEntry entry : wings) {
-            if (!isActiveWing(entry.wing)) continue;
-            int wx = entry.wing.getX();
-            int wy = entry.wing.getY();
-            int ww = entry.wing.getWidth();
-            int wh = entry.wing.getHeight();
-            switch (entry.side) {
-                case LEFT:
-                    if (wy <= 0 && wy + wh > 0) r = r.withTopLeft(0);
-                    if (wy < height && wy + wh >= height) r = r.withBottomLeft(0);
-                    break;
-                case RIGHT:
-                    if (wy <= 0 && wy + wh > 0) r = r.withTopRight(0);
-                    if (wy < height && wy + wh >= height) r = r.withBottomRight(0);
-                    break;
-                case TOP:
-                    if (wx <= 0 && wx + ww > 0) r = r.withTopLeft(0);
-                    if (wx < width && wx + ww >= width) r = r.withTopRight(0);
-                    break;
-                case BOTTOM:
-                    if (wx <= 0 && wx + ww > 0) r = r.withBottomLeft(0);
-                    if (wx < width && wx + ww >= width) r = r.withBottomRight(0);
-                    break;
+    @Override
+    public GuiComponent getHoveredComponent(int mouseX, int mouseY) {
+        if (!visible || !isMouseOver(mouseX, mouseY)) return null;
+        for (int i = wings.size() - 1; i >= 0; i--) {
+            GuiPanel w = wings.get(i).wing;
+            if (UnionGeometry.isActiveWing(w)) {
+                GuiComponent hovered = w.getHoveredComponent(mouseX, mouseY);
+                if (hovered != null) return hovered;
             }
         }
-        return r;
-    }
-
-    private CornerRadii computeEffectiveWingRadii(WingEntry entry) {
-        CornerRadii wr = entry.wing.getCornerRadii();
-        if (wr.isZero()) wr = this.cornerRadii;
-        switch (entry.side) {
-            case LEFT:   return wr.withTopRight(0).withBottomRight(0);
-            case RIGHT:  return wr.withTopLeft(0).withBottomLeft(0);
-            case TOP:    return wr.withBottomLeft(0).withBottomRight(0);
-            case BOTTOM: return wr.withTopLeft(0).withTopRight(0);
-            default:     return wr;
-        }
+        return super.getHoveredComponent(mouseX, mouseY);
     }
 
     @Override
     protected void renderSelf(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
         int absX = getAbsoluteX();
         int absY = getAbsoluteY();
-        CornerRadii effMain = computeEffectiveMainRadii().clamp(width, height);
-
+        CornerRadii effMain = UnionGeometry.computeEffectiveMainRadii(this.cornerRadii, width, height, wings);
         if ((backgroundColor & 0xFF000000) != 0) {
             gfx.drawRoundedRect(absX, absY, width, height, effMain, backgroundColor);
         }
-        for (WingEntry entry : wings) {
+        for (int i = 0; i < wings.size(); i++) {
+            WingEntry entry = wings.get(i);
             GuiPanel w = entry.wing;
-            if (!isActiveWing(w)) continue;
+            if (!UnionGeometry.isActiveWing(w)) continue;
             int wBg = (w.getBackgroundColor() & 0xFF000000) != 0 ? w.getBackgroundColor() : this.backgroundColor;
             if ((wBg & 0xFF000000) != 0) {
-                gfx.drawRoundedRect(w.getAbsoluteX(), w.getAbsoluteY(), w.getWidth(), w.getHeight(), computeEffectiveWingRadii(entry), wBg);
+                gfx.drawRoundedRect(w.getAbsoluteX(), w.getAbsoluteY(), w.getWidth(), w.getHeight(),
+                        UnionGeometry.computeEffectiveWingRadii(this.cornerRadii, entry), wBg);
             }
         }
-
         if (borderWidth <= 0 || (borderColor & 0xFF000000) == 0) return;
 
         int mainSides = BorderSides.ALL;
-        for (WingEntry entry : wings) {
-            if (isActiveWing(entry.wing)) {
-                mainSides = BorderSides.without(mainSides, entry.side.toBorderSide());
+        for (int i = 0; i < wings.size(); i++) {
+            if (UnionGeometry.isActiveWing(wings.get(i).wing)) {
+                mainSides = BorderSides.without(mainSides, wings.get(i).side.toBorderSide());
             }
         }
         gfx.drawRoundedBorder(absX, absY, width, height, effMain, borderWidth, mainSides, borderColor);
-
         for (DockSide side : ALL_SIDES) {
             if (BorderSides.has(mainSides, side.toBorderSide())) continue;
-            drawUncoveredEdgeSegments(gfx, absX, absY, side, effMain, borderWidth, borderColor);
+            UnionGeometry.drawUncoveredEdgeSegments(gfx, absX, absY, width, height, side, effMain, borderWidth, borderColor, wings, scratchIntervals);
         }
-
-        for (WingEntry entry : wings) {
+        for (int i = 0; i < wings.size(); i++) {
+            WingEntry entry = wings.get(i);
             GuiPanel w = entry.wing;
-            if (!isActiveWing(w)) continue;
+            if (!UnionGeometry.isActiveWing(w)) continue;
             int wBorderColor = (w.getBorderColor() & 0xFF000000) != 0 ? w.getBorderColor() : this.borderColor;
             int wBorderW = w.getBorderWidth() > 0 ? w.getBorderWidth() : this.borderWidth;
             int wingSides = BorderSides.without(BorderSides.ALL, entry.side.opposite().toBorderSide());
             gfx.drawRoundedBorder(w.getAbsoluteX(), w.getAbsoluteY(), w.getWidth(), w.getHeight(),
-                    computeEffectiveWingRadii(entry), wBorderW, wingSides, wBorderColor);
+                    UnionGeometry.computeEffectiveWingRadii(this.cornerRadii, entry), wBorderW, wingSides, wBorderColor);
         }
     }
 
-    private void drawUncoveredEdgeSegments(IGraphics gfx, int absX, int absY, DockSide side, CornerRadii effMain, int bw, int color) {
-        scratchIntervals.clear();
-        int edgeStart;
-        int edgeEnd;
-        if (side.isHorizontal()) {
-            edgeStart = (side == DockSide.LEFT) ? effMain.topLeft : effMain.topRight;
-            edgeEnd = height - ((side == DockSide.LEFT) ? effMain.bottomLeft : effMain.bottomRight);
-            for (WingEntry entry : wings) {
-                if (entry.side == side && isActiveWing(entry.wing)) {
-                    int s = Math.max(edgeStart, entry.wing.getY());
-                    int e = Math.min(edgeEnd, entry.wing.getY() + entry.wing.getHeight());
-                    if (e > s) scratchIntervals.add(new int[] { s, e });
-                }
-            }
-        } else {
-            edgeStart = (side == DockSide.TOP) ? effMain.topLeft : effMain.bottomLeft;
-            edgeEnd = width - ((side == DockSide.TOP) ? effMain.topRight : effMain.bottomRight);
-            for (WingEntry entry : wings) {
-                if (entry.side == side && isActiveWing(entry.wing)) {
-                    int s = Math.max(edgeStart, entry.wing.getX());
-                    int e = Math.min(edgeEnd, entry.wing.getX() + entry.wing.getWidth());
-                    if (e > s) scratchIntervals.add(new int[] { s, e });
-                }
-            }
-        }
-        if (edgeEnd <= edgeStart) return;
-        scratchIntervals.sort(Comparator.comparingInt(a -> a[0]));
-
-        int cursor = edgeStart;
-        for (int[] seg : scratchIntervals) {
-            if (seg[0] > cursor) {
-                drawEdgeSpan(gfx, absX, absY, side, cursor, seg[0], bw, color);
-            }
-            if (seg[1] > cursor) {
-                cursor = seg[1];
-            }
-        }
-        if (cursor < edgeEnd) {
-            drawEdgeSpan(gfx, absX, absY, side, cursor, edgeEnd, bw, color);
+    @Override
+    protected void renderChildren(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
+        super.renderChildren(gfx, mouseX, mouseY, partialTicks);
+        for (int i = 0; i < wings.size(); i++) {
+            wings.get(i).wing.render(gfx, mouseX, mouseY, partialTicks);
         }
     }
 
-    private void drawEdgeSpan(IGraphics gfx, int absX, int absY, DockSide side, int start, int end, int bw, int color) {
-        int len = end - start;
-        if (len <= 0) return;
-        switch (side) {
-            case LEFT:
-                gfx.drawRect(absX, absY + start, bw, len, color);
-                break;
-            case RIGHT:
-                gfx.drawRect(absX + width - bw, absY + start, bw, len, color);
-                break;
-            case TOP:
-                gfx.drawRect(absX + start, absY, len, bw, color);
-                break;
-            case BOTTOM:
-                gfx.drawRect(absX + start, absY + height - bw, len, bw, color);
-                break;
+    @Override
+    protected boolean dispatchChildrenMouseClick(int mouseX, int mouseY, int mouseButton) {
+        for (int i = wings.size() - 1; i >= 0; i--) {
+            if (wings.get(i).wing.onMouseClick(mouseX, mouseY, mouseButton)) return true;
+        }
+        return super.dispatchChildrenMouseClick(mouseX, mouseY, mouseButton);
+    }
+
+    @Override
+    protected boolean dispatchChildrenMouseRelease(int mouseX, int mouseY, int state, GuiComponent skip) {
+        for (int i = wings.size() - 1; i >= 0; i--) {
+            GuiPanel w = wings.get(i).wing;
+            if (w != skip && w.onMouseRelease(mouseX, mouseY, state)) return true;
+        }
+        return super.dispatchChildrenMouseRelease(mouseX, mouseY, state, skip);
+    }
+
+    @Override
+    protected boolean dispatchChildrenMouseDrag(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
+        for (int i = wings.size() - 1; i >= 0; i--) {
+            if (wings.get(i).wing.onMouseDrag(mouseX, mouseY, clickedMouseButton, timeSinceLastClick)) return true;
+        }
+        return super.dispatchChildrenMouseDrag(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
+    }
+
+    @Override
+    protected boolean dispatchChildrenKeyPress(char typedChar, int keyCode) {
+        for (int i = wings.size() - 1; i >= 0; i--) {
+            if (wings.get(i).wing.onKeyPress(typedChar, keyCode)) return true;
+        }
+        return super.dispatchChildrenKeyPress(typedChar, keyCode);
+    }
+
+    @Override
+    protected boolean dispatchChildrenMouseScroll(int mouseX, int mouseY, int wheel, GuiComponent skip) {
+        for (int i = wings.size() - 1; i >= 0; i--) {
+            GuiPanel w = wings.get(i).wing;
+            if (w != skip && w.onMouseScroll(mouseX, mouseY, wheel)) return true;
+        }
+        return super.dispatchChildrenMouseScroll(mouseX, mouseY, wheel, skip);
+    }
+
+    @Override
+    public void handleMouseInput() throws IOException {
+        super.handleMouseInput();
+        for (int i = 0; i < wings.size(); i++) {
+            wings.get(i).wing.handleMouseInput();
         }
     }
 }
