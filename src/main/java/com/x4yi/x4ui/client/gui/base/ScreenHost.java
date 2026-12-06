@@ -5,7 +5,9 @@ import com.x4yi.x4ui.client.gui.component.GuiComponent;
 import com.x4yi.x4ui.client.gui.component.GuiPanel;
 import com.x4yi.x4ui.client.gui.component.layout.FlexAlign;
 import com.x4yi.x4ui.client.gui.component.layout.FlexDirection;
+import com.x4yi.x4ui.client.gui.input.UIInput;
 import com.x4yi.x4ui.client.gui.utils.Insets;
+import com.x4yi.x4ui.client.gui.utils.UIConstants;
 import com.x4yi.x4ui.common.State;
 import com.x4yi.x4ui.common.network.RpcResult;
 import com.x4yi.x4ui.common.network.UINetwork;
@@ -17,13 +19,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
-/**
- * Shared controller encapsulating lifecycle, networking, window centering,
- * delta-time animation, and cached tooltip rendering for X4UI screens.
- */
 public final class ScreenHost {
+    private static final AtomicLong NEXT_SCREEN_ID = new AtomicLong(1L);
+    private final long screenOwnerId = NEXT_SCREEN_ID.getAndIncrement();
     public GuiPanel rootPanel;
     public GuiPanel managedWindow;
     public int managedMaxWidth = 0;
@@ -32,8 +33,8 @@ public final class ScreenHost {
     public String boundChannelId;
     public final List<Long> pendingRpcIds = new ArrayList<>();
 
-    private long lastRenderTime = 0L;
-    private float deltaTime = 0.016f;
+    private long lastRenderNanos = 0L;
+    private float deltaTime = UIConstants.DEFAULT_DELTA_TIME;
     private boolean animateOpen = false;
     private float animationProgress = 1.0f;
 
@@ -42,24 +43,12 @@ public final class ScreenHost {
 
     public void setAnimateOpen(boolean animateOpen) {
         this.animateOpen = animateOpen;
-        if (animateOpen) {
-            this.animationProgress = 0.0f;
-        } else {
-            this.animationProgress = 1.0f;
-        }
+        this.animationProgress = animateOpen ? 0.0f : 1.0f;
     }
 
-    public boolean isAnimateOpen() {
-        return animateOpen;
-    }
-
-    public float getAnimationProgress() {
-        return animationProgress;
-    }
-
-    public void bindChannel(String channelId) {
-        this.boundChannelId = channelId;
-    }
+    public boolean isAnimateOpen() { return animateOpen; }
+    public float getAnimationProgress() { return animationProgress; }
+    public void bindChannel(String channelId) { this.boundChannelId = channelId; }
 
     public void sendActionToServer(String actionId, @Nullable NBTTagCompound data) {
         UINetwork.sendActionToServer(actionId, data);
@@ -70,12 +59,14 @@ public final class ScreenHost {
     }
 
     public <T> State<T> syncedState(String key, T initialValue) {
-        return UIStateBus.getOrCreate(key, initialValue, UIStateBus.Scope.SCREEN);
+        return UIStateBus.getOrCreateForScreen(key, initialValue, screenOwnerId);
     }
 
     public long request(String rpcId, @Nullable NBTTagCompound params, Consumer<RpcResult> callback) {
         final long[] reqId = { -1L };
+        final boolean[] completed = { false };
         long id = UINetwork.request(rpcId, params, res -> {
+            completed[0] = true;
             if (reqId[0] > 0L) {
                 pendingRpcIds.remove(Long.valueOf(reqId[0]));
             }
@@ -84,7 +75,7 @@ public final class ScreenHost {
             }
         });
         reqId[0] = id;
-        if (id > 0L) {
+        if (id > 0L && !completed[0]) {
             pendingRpcIds.add(id);
         }
         return id;
@@ -95,15 +86,14 @@ public final class ScreenHost {
         rootPanel.setFlexDirection(FlexDirection.VERTICAL);
         rootPanel.setAlignItems(FlexAlign.CENTER);
         rootPanel.setJustifyContent(FlexAlign.CENTER);
-        rootPanel.setPadding(new Insets(16));
+        rootPanel.setPadding(new Insets(UIConstants.WINDOW_ROOT_PADDING));
 
         this.managedMaxWidth = maxWidth;
         this.managedMaxHeight = maxHeight;
-        int targetW = Math.min(maxWidth, Math.max(200, screenW - 32));
-        int targetH = maxHeight > 0 ? Math.min(maxHeight, Math.max(140, screenH - 32)) : 0;
+        int targetW = Math.min(maxWidth, Math.max(UIConstants.WINDOW_MIN_WIDTH, screenW - UIConstants.WINDOW_MARGIN));
+        int targetH = maxHeight > 0 ? Math.min(maxHeight, Math.max(UIConstants.WINDOW_MIN_HEIGHT, screenH - UIConstants.WINDOW_MARGIN)) : 0;
 
-        GuiPanel window = GuiPanel.card(12, 8);
-        window.setBackgroundColor(window.getTheme().getBackgroundColor());
+        GuiPanel window = GuiPanel.card(UIConstants.WINDOW_CARD_PADDING, UIConstants.WINDOW_CARD_GAP);
         window.withPercentWidth(-1.0f);
         window.setWidth(targetW);
         if (maxHeight > 0) {
@@ -117,26 +107,26 @@ public final class ScreenHost {
 
     public void resizeManagedWindow(int screenW, int screenH) {
         if (managedWindow != null && managedMaxWidth > 0) {
-            managedWindow.setWidth(Math.min(managedMaxWidth, Math.max(200, screenW - 32)));
+            managedWindow.setWidth(Math.min(managedMaxWidth, Math.max(UIConstants.WINDOW_MIN_WIDTH, screenW - UIConstants.WINDOW_MARGIN)));
             if (managedMaxHeight > 0) {
-                managedWindow.setHeight(Math.min(managedMaxHeight, Math.max(140, screenH - 32)));
+                managedWindow.setHeight(Math.min(managedMaxHeight, Math.max(UIConstants.WINDOW_MIN_HEIGHT, screenH - UIConstants.WINDOW_MARGIN)));
             }
         }
     }
 
     public float beginFrame() {
         UINetwork.sweepExpiredRpcs();
-        long currentTime = System.currentTimeMillis();
-        if (lastRenderTime != 0L) {
-            deltaTime = (currentTime - lastRenderTime) / 1000.0f;
-            if (deltaTime > 0.1f) deltaTime = 0.1f;
+        long currentNanos = System.nanoTime();
+        if (lastRenderNanos != 0L) {
+            deltaTime = (currentNanos - lastRenderNanos) / 1_000_000_000.0f;
+            if (deltaTime > UIConstants.MAX_DELTA_TIME) deltaTime = UIConstants.MAX_DELTA_TIME;
             if (deltaTime < 0.0f) deltaTime = 0.0f;
         }
-        lastRenderTime = currentTime;
+        lastRenderNanos = currentNanos;
         GuiBaseScreen.deltaTime = deltaTime;
 
         if (animateOpen && animationProgress < 1.0f) {
-            animationProgress = Math.min(1.0f, animationProgress + deltaTime * 8.0f);
+            animationProgress = Math.min(1.0f, animationProgress + deltaTime * UIConstants.OPEN_ANIMATION_SPEED);
         }
         return deltaTime;
     }
@@ -162,21 +152,27 @@ public final class ScreenHost {
     }
 
     public void cleanupOnClose() {
-        for (Long id : pendingRpcIds) {
+        List<Long> toCancel = new ArrayList<>(pendingRpcIds);
+        pendingRpcIds.clear();
+        for (Long id : toCancel) {
             UINetwork.cancelPendingRpc(id);
         }
-        pendingRpcIds.clear();
         if (boundChannelId != null && !boundChannelId.isEmpty()) {
             NBTTagCompound tag = new NBTTagCompound();
             tag.setString(UINetwork.INTERNAL_CHANNEL_KEY, boundChannelId);
             UINetwork.sendActionToServer(UINetwork.ACTION_UNSUBSCRIBE_CHANNEL, tag);
             boundChannelId = null;
         }
-        UIStateBus.clearScreenStates();
+        UIStateBus.clearScreenStates(screenOwnerId);
         if (rootPanel != null) {
             rootPanel.destroy();
         }
+        UIInput.setRepeatEventsEnabled(false);
         GLGraphics.INSTANCE.clearClip();
+        managedWindow = null;
+        managedMaxWidth = 0;
+        managedMaxHeight = 0;
+        lastRenderNanos = 0L;
         lastTooltipText = null;
         cachedTooltipLines = Collections.emptyList();
     }
