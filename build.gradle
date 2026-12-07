@@ -89,6 +89,7 @@ tasks.named('shadowJar', com.github.jengelman.gradle.plugins.shadow.tasks.Shadow
     configurations = [project.configurations.embed]
     archiveClassifier.set('dev')
     relocate 'org.jcodec', 'com.x4yi.x4ui.shaded.jcodec'
+    relocate 'net.sourceforge.jaad', 'com.x4yi.x4ui.shaded.jaad'
     into('META-INF/versions/21') {
         from sourceSets.java21.output
     }

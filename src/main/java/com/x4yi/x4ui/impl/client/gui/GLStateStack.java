@@ -78,6 +78,7 @@ final class GLStateStack {
         currentAlpha = alphaStack[depth];
         currentColorTint = colorTintStack[depth];
         activeFont = fontStack[depth];
+        fontStack[depth] = null;
         tx = txStack[depth];
         ty = tyStack[depth];
         sx = sxStack[depth];
@@ -112,16 +113,21 @@ final class GLStateStack {
         GlStateManager.color(r, g, b, a);
     }
 
+    private static float sanitizeAlpha(float alpha) {
+        if (!Float.isFinite(alpha)) return 0.0f;
+        return Math.max(0.0f, Math.min(1.0f, alpha));
+    }
+
     void setColor(float r, float g, float b, float a) {
-        float ta = (((currentColorTint >> 24) & 0xFF) / 255.0f) * currentAlpha;
+        float ta = (((currentColorTint >> 24) & 0xFF) / 255.0f) * sanitizeAlpha(currentAlpha);
         float tr = ((currentColorTint >> 16) & 0xFF) / 255.0f;
         float tg = ((currentColorTint >> 8) & 0xFF) / 255.0f;
         float tb = (currentColorTint & 0xFF) / 255.0f;
-        GlStateManager.color(r * tr, g * tg, b * tb, a * ta);
+        GlStateManager.color(r * tr, g * tg, b * tb, sanitizeAlpha(a) * ta);
     }
 
     void resetColor() {
-        float a = (((currentColorTint >> 24) & 0xFF) / 255.0f) * currentAlpha;
+        float a = (((currentColorTint >> 24) & 0xFF) / 255.0f) * sanitizeAlpha(currentAlpha);
         float r = ((currentColorTint >> 16) & 0xFF) / 255.0f;
         float g = ((currentColorTint >> 8) & 0xFF) / 255.0f;
         float b = (currentColorTint & 0xFF) / 255.0f;
@@ -130,7 +136,7 @@ final class GLStateStack {
 
     int applyTintAndAlpha(int color) {
         if (currentAlpha != 1.0f) {
-            float clampedAlpha = Math.max(0.0f, Math.min(1.0f, currentAlpha));
+            float clampedAlpha = sanitizeAlpha(currentAlpha);
             int a = Math.max(0, Math.min(255, (int) (((color >>> 24) & 0xFF) * clampedAlpha)));
             color = (a << 24) | (color & 0x00FFFFFF);
         }
@@ -152,10 +158,14 @@ final class GLStateStack {
         if ((clipDepth + 1) * 4 > clipStack.length) {
             clipStack = Arrays.copyOf(clipStack, clipStack.length * 2);
         }
-        int finalX = (int) Math.floor(x * sx + tx);
-        int finalY = (int) Math.floor(y * sy + ty);
-        int finalX2 = (int) Math.ceil((x + width) * sx + tx);
-        int finalY2 = (int) Math.ceil((y + height) * sy + ty);
+        double ax1 = (double) x * sx + tx;
+        double ax2 = ((double) x + width) * sx + tx;
+        double ay1 = (double) y * sy + ty;
+        double ay2 = ((double) y + height) * sy + ty;
+        int finalX = (int) Math.floor(Math.min(ax1, ax2));
+        int finalY = (int) Math.floor(Math.min(ay1, ay2));
+        int finalX2 = (int) Math.ceil(Math.max(ax1, ax2));
+        int finalY2 = (int) Math.ceil(Math.max(ay1, ay2));
         int finalW = Math.max(0, finalX2 - finalX);
         int finalH = Math.max(0, finalY2 - finalY);
         if (clipDepth > 0) {
@@ -194,16 +204,22 @@ final class GLStateStack {
     }
 
     void clearClip() {
-        clipDepth = 0;
-        GL11.glDisable(GL11.GL_SCISSOR_TEST);
+        if (clipDepth > 0) {
+            clipDepth = 0;
+            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+        }
     }
 
     boolean isClipped(int x, int y, int width, int height) {
         if (clipDepth == 0) return false;
-        int rx = (int) Math.floor(x * sx + tx);
-        int ry = (int) Math.floor(y * sy + ty);
-        int rx2 = (int) Math.ceil((x + width) * sx + tx);
-        int ry2 = (int) Math.ceil((y + height) * sy + ty);
+        double ax1 = (double) x * sx + tx;
+        double ax2 = ((double) x + width) * sx + tx;
+        double ay1 = (double) y * sy + ty;
+        double ay2 = ((double) y + height) * sy + ty;
+        int rx = (int) Math.floor(Math.min(ax1, ax2));
+        int ry = (int) Math.floor(Math.min(ay1, ay2));
+        int rx2 = (int) Math.ceil(Math.max(ax1, ax2));
+        int ry2 = (int) Math.ceil(Math.max(ay1, ay2));
         int idx = (clipDepth - 1) * 4;
         int cx = clipStack[idx];
         int cy = clipStack[idx + 1];

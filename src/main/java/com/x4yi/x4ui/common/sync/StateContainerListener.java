@@ -31,7 +31,12 @@ public class StateContainerListener implements IContainerListener {
         if (scale == 0.0f || !Float.isFinite(scale)) {
             throw new IllegalArgumentException("Scale must be finite and non-zero");
         }
-        propertyListeners.computeIfAbsent(id, k -> new CopyOnWriteArrayList<>()).add(val -> state.set(val / scale));
+        propertyListeners.computeIfAbsent(id, k -> new CopyOnWriteArrayList<>()).add(val -> {
+            float scaled = val / scale;
+            if (Float.isFinite(scaled)) {
+                state.set(scaled);
+            }
+        });
     }
 
     public void bind32BitProperty(int lowId, int highId, State<Integer> state) {
@@ -49,7 +54,12 @@ public class StateContainerListener implements IContainerListener {
         if (lowId == highId) {
             throw new IllegalArgumentException("lowId and highId must be distinct");
         }
-        Property32Binding binding = new Property32Binding(bits -> state.set(Float.intBitsToFloat(bits)));
+        Property32Binding binding = new Property32Binding(bits -> {
+            float val = Float.intBitsToFloat(bits);
+            if (Float.isFinite(val)) {
+                state.set(val);
+            }
+        });
         propertyListeners.computeIfAbsent(lowId, k -> new CopyOnWriteArrayList<>()).add(binding::updateLow);
         propertyListeners.computeIfAbsent(highId, k -> new CopyOnWriteArrayList<>()).add(binding::updateHigh);
     }
@@ -65,13 +75,13 @@ public class StateContainerListener implements IContainerListener {
             this.consumer = consumer;
         }
 
-        void updateLow(int val) {
+        synchronized void updateLow(int val) {
             this.currentLow = val & 0xFFFF;
             this.hasLow = true;
             tryEmit();
         }
 
-        void updateHigh(int val) {
+        synchronized void updateHigh(int val) {
             this.currentHigh = val & 0xFFFF;
             this.hasHigh = true;
             tryEmit();
