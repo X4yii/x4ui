@@ -117,6 +117,7 @@ public abstract class GuiComponent {
     public void requestFocus() { getFocusManager().requestFocus(this); }
     public void clearFocus() { getFocusManager().clearFocus(this); }
     public boolean isFocused() { return getFocusManager().focusedComponent == this; }
+    public boolean wantsKeyRepeat() { return false; }
     protected void onFocusGained() {}
     protected void onFocusLost() {}
     public void requestScrollFocus(GuiComponent component) { getFocusManager().requestScrollFocus(component); }

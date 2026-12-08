@@ -10,6 +10,7 @@ import java.util.List;
 public class FlexLayout implements ILayoutManager {
     public FlexDirection flexDirection = FlexDirection.ABSOLUTE;
     public int gap = 0;
+    public int crossGap = -1;
     public boolean flexWrap = false;
     public boolean hugContent = false;
     public FlexAlign alignItems = FlexAlign.START;
@@ -30,6 +31,9 @@ public class FlexLayout implements ILayoutManager {
 
     public FlexLayout setFlexDirection(FlexDirection direction) { this.flexDirection = direction; return this; }
     public FlexLayout setGap(int gap) { this.gap = gap; return this; }
+    public FlexLayout setCrossGap(int crossGap) { this.crossGap = crossGap; return this; }
+    public FlexLayout withCrossGap(int crossGap) { return setCrossGap(crossGap); }
+    public int getCrossGap() { return crossGap >= 0 ? crossGap : gap; }
     public FlexLayout setFlexWrap(boolean flexWrap) { this.flexWrap = flexWrap; return this; }
     public FlexLayout setHugContent(boolean hugContent) { this.hugContent = hugContent; return this; }
     public FlexLayout withHugContent(boolean hugContent) { return setHugContent(hugContent); }
@@ -287,6 +291,7 @@ public class FlexLayout implements ILayoutManager {
     private void layoutWrapped(GuiComponent parent, List<GuiComponent> visible, Insets padding, int innerW, int innerH, boolean adjustW, boolean adjustH) {
         boolean horizontal = flexDirection == FlexDirection.HORIZONTAL;
         int limit = horizontal ? innerW : innerH;
+        int lineGap = getCrossGap();
         int crossPos = horizontal ? padding.top : padding.left;
         List<GuiComponent> line = new ArrayList<>();
         int lineMain = 0;
@@ -299,8 +304,8 @@ public class FlexLayout implements ILayoutManager {
             int cCross = horizontal ? (child.clampHeight(child.getHeight()) + m.top + m.bottom) : (child.clampWidth(child.getWidth()) + m.left + m.right);
             int added = line.isEmpty() ? cMain : (gap + cMain);
             if (!line.isEmpty() && limit > 0 && lineMain + added > limit) {
-                placeWrappedLine(line, padding, crossPos, lineCross, horizontal);
-                crossPos += lineCross + gap;
+                placeWrappedLine(line, padding, crossPos, lineMain, lineCross, limit, horizontal);
+                crossPos += lineCross + lineGap;
                 line.clear();
                 lineMain = 0;
                 lineCross = 0;
@@ -310,7 +315,7 @@ public class FlexLayout implements ILayoutManager {
             lineCross = Math.max(lineCross, cCross);
         }
         if (!line.isEmpty()) {
-            placeWrappedLine(line, padding, crossPos, lineCross, horizontal);
+            placeWrappedLine(line, padding, crossPos, lineMain, lineCross, limit, horizontal);
             crossPos += lineCross;
         }
         if (horizontal && adjustH) {
@@ -320,21 +325,47 @@ public class FlexLayout implements ILayoutManager {
         }
     }
 
-    private void placeWrappedLine(List<GuiComponent> line, Insets padding, int crossPos, int lineCross, boolean horizontal) {
-        int mainPos = horizontal ? padding.left : padding.top;
-        for (int i = 0; i < line.size(); i++) {
+    private void placeWrappedLine(List<GuiComponent> line, Insets padding, int crossPos, int lineMain, int lineCross, int limit, boolean horizontal) {
+        int n = line.size();
+        int freeMain = limit > 0 ? Math.max(0, limit - lineMain) : 0;
+        int mainOffset = 0;
+        int extraGapBase = 0;
+        int extraGapRem = 0;
+        if (freeMain > 0 && n > 0) {
+            if (justifyContent == FlexAlign.SPACE_BETWEEN) {
+                if (n > 1) {
+                    extraGapBase = freeMain / (n - 1);
+                    extraGapRem = freeMain % (n - 1);
+                }
+            } else if (justifyContent == FlexAlign.SPACE_AROUND) {
+                int slot = freeMain / n;
+                mainOffset = slot / 2;
+                extraGapBase = slot;
+                extraGapRem = freeMain % n;
+            } else if (justifyContent == FlexAlign.SPACE_EVENLY) {
+                int slot = freeMain / (n + 1);
+                mainOffset = slot;
+                extraGapBase = slot;
+                extraGapRem = freeMain % (n + 1);
+            } else {
+                mainOffset = computeAlignOffset(justifyContent, freeMain);
+            }
+        }
+        int mainPos = (horizontal ? padding.left : padding.top) + mainOffset;
+        for (int i = 0; i < n; i++) {
             GuiComponent c = line.get(i);
             Insets m = c.getMargin();
+            int stepGap = gap + extraGapBase + (i < extraGapRem ? 1 : 0);
             if (horizontal) {
                 int crossOff = computeAlignOffset(alignItems, Math.max(0, lineCross - (c.getHeight() + m.top + m.bottom)));
                 c.setX(mainPos + m.left);
                 c.setY(crossPos + crossOff + m.top);
-                mainPos += c.getWidth() + m.left + m.right + gap;
+                mainPos += c.getWidth() + m.left + m.right + stepGap;
             } else {
                 int crossOff = computeAlignOffset(alignItems, Math.max(0, lineCross - (c.getWidth() + m.left + m.right)));
                 c.setX(crossPos + crossOff + m.left);
                 c.setY(mainPos + m.top);
-                mainPos += c.getHeight() + m.top + m.bottom + gap;
+                mainPos += c.getHeight() + m.top + m.bottom + stepGap;
             }
         }
     }

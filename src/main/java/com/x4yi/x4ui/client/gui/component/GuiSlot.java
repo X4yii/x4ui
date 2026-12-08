@@ -8,11 +8,23 @@ import net.minecraft.inventory.Slot;
 public class GuiSlot extends GuiComponent {
     private final Slot slot;
     private final GuiBaseContainer containerScreen;
+    private final int originalSlotX;
+    private final int originalSlotY;
+    private final boolean hasOriginalCoords;
 
     public GuiSlot(Slot slot, GuiBaseContainer containerScreen) {
         super(0, 0, UIConstants.DEFAULT_SLOT_SIZE, UIConstants.DEFAULT_SLOT_SIZE);
         this.slot = slot;
         this.containerScreen = containerScreen;
+        if (slot != null && slot.xPos != UIConstants.HIDDEN_SLOT_COORD && slot.yPos != UIConstants.HIDDEN_SLOT_COORD) {
+            this.originalSlotX = slot.xPos;
+            this.originalSlotY = slot.yPos;
+            this.hasOriginalCoords = true;
+        } else {
+            this.originalSlotX = 0;
+            this.originalSlotY = 0;
+            this.hasOriginalCoords = false;
+        }
     }
 
     public static GuiSlot of(Slot slot, GuiBaseContainer containerScreen) {
@@ -31,11 +43,19 @@ public class GuiSlot extends GuiComponent {
     public Slot getSlot() { return slot; }
 
     @Override
+    protected void onAttached(GuiComponent parent) {
+        super.onAttached(parent);
+        syncSlotPosition();
+    }
+
+    @Override
     protected void onEffectiveVisibilityChanged(boolean effectivelyVisible) {
         super.onEffectiveVisibilityChanged(effectivelyVisible);
         if (!effectivelyVisible && slot != null) {
             slot.xPos = UIConstants.HIDDEN_SLOT_COORD;
             slot.yPos = UIConstants.HIDDEN_SLOT_COORD;
+        } else {
+            syncSlotPosition();
         }
     }
 
@@ -48,6 +68,15 @@ public class GuiSlot extends GuiComponent {
         }
     }
 
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (slot != null && hasOriginalCoords) {
+            slot.xPos = originalSlotX;
+            slot.yPos = originalSlotY;
+        }
+    }
+
     @Override protected void onBoundsChanged() { syncSlotPosition(); }
 
     @Override
@@ -57,7 +86,7 @@ public class GuiSlot extends GuiComponent {
     }
 
     private void syncSlotPosition() {
-        if (slot == null || containerScreen == null) return;
+        if (slot == null || containerScreen == null || this.parent == null) return;
         if (!isEffectivelyVisible() || isClippedByAncestors()) {
             slot.xPos = UIConstants.HIDDEN_SLOT_COORD;
             slot.yPos = UIConstants.HIDDEN_SLOT_COORD;

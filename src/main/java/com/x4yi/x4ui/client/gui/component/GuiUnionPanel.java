@@ -38,12 +38,32 @@ public class GuiUnionPanel extends GuiPanel {
         return new GuiUnionPanel(0, 0, width, height);
     }
 
+    private boolean isAncestorOrSelf(GuiComponent candidate) {
+        GuiComponent cur = this;
+        while (cur != null) {
+            if (cur == candidate) return true;
+            cur = cur.getParent();
+        }
+        return false;
+    }
+
     public GuiUnionPanel attachWing(DockSide side, GuiPanel wing) {
         return attachWing(side, wing, 0);
     }
 
     public GuiUnionPanel attachWing(DockSide side, GuiPanel wing, int offsetAlongEdge) {
-        if (side == null || wing == null) return this;
+        if (side == null || wing == null || isAncestorOrSelf(wing)) return this;
+        GuiComponent prevParent = wing.getParent();
+        if (prevParent != null && prevParent != this) {
+            if (prevParent instanceof GuiUnionPanel) {
+                ((GuiUnionPanel) prevParent).detachWing(wing);
+            } else {
+                prevParent.removeChild(wing);
+            }
+        } else if (prevParent == this) {
+            if (children.contains(wing)) removeChild(wing);
+            wings.removeIf(e -> e.wing == wing);
+        }
         wing.setSuppressChrome(true);
         wing.setParent(this);
         wing.onAttached(this);
@@ -57,7 +77,6 @@ public class GuiUnionPanel extends GuiPanel {
         if (wings.removeIf(e -> e.wing == wing)) {
             getFocusManager().clearDangling(wing);
             wing.setSuppressChrome(false);
-            wing.destroy();
             wing.onDetached();
             wing.setParent(null);
         }
@@ -82,8 +101,17 @@ public class GuiUnionPanel extends GuiPanel {
     @Override
     protected void invalidateAbs() {
         super.invalidateAbs();
-        for (int i = 0; i < wings.size(); i++) {
-            wings.get(i).wing.invalidateAbs();
+        for (int i = 0; i < wings.size(); i++) wings.get(i).wing.invalidateAbs();
+    }
+
+    @Override
+    protected void onEffectiveVisibilityChanged(boolean effectivelyVisible) {
+        super.onEffectiveVisibilityChanged(effectivelyVisible);
+        if (wings.isEmpty()) return;
+        List<WingEntry> snap = new ArrayList<>(wings);
+        for (int i = 0; i < snap.size(); i++) {
+            GuiPanel w = snap.get(i).wing;
+            w.onEffectiveVisibilityChanged(effectivelyVisible && w.isVisible());
         }
     }
 
@@ -91,17 +119,19 @@ public class GuiUnionPanel extends GuiPanel {
     public void update(float deltaTime) {
         super.update(deltaTime);
         positionWings();
-        for (int i = 0; i < wings.size(); i++) {
-            wings.get(i).wing.update(deltaTime);
+        if (!wings.isEmpty()) {
+            List<WingEntry> snap = new ArrayList<>(wings);
+            for (int i = 0; i < snap.size(); i++) snap.get(i).wing.update(deltaTime);
+            positionWings();
         }
-        positionWings();
     }
 
     @Override
     public void destroy() {
         super.destroy();
-        for (int i = 0; i < wings.size(); i++) {
-            wings.get(i).wing.destroy();
+        if (!wings.isEmpty()) {
+            List<WingEntry> snap = new ArrayList<>(wings);
+            for (int i = 0; i < snap.size(); i++) snap.get(i).wing.destroy();
         }
     }
 
@@ -175,13 +205,25 @@ public class GuiUnionPanel extends GuiPanel {
     }
 
     @Override
+    public GuiComponent getTooltipSource(int mouseX, int mouseY) {
+        if (!visible || !isMouseOver(mouseX, mouseY)) return null;
+        for (int i = wings.size() - 1; i >= 0; i--) {
+            GuiPanel w = wings.get(i).wing;
+            if (UnionGeometry.isActiveWing(w)) {
+                GuiComponent source = w.getTooltipSource(mouseX, mouseY);
+                if (source != null) return source;
+            }
+        }
+        return super.getTooltipSource(mouseX, mouseY);
+    }
+
+    @Override
     protected void renderSelf(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
+        if (suppressChrome) return;
         int absX = getAbsoluteX();
         int absY = getAbsoluteY();
         CornerRadii effMain = UnionGeometry.computeEffectiveMainRadii(this.cornerRadii, width, height, wings);
-        if ((backgroundColor & 0xFF000000) != 0) {
-            gfx.drawRoundedRect(absX, absY, width, height, effMain, backgroundColor);
-        }
+        if ((backgroundColor & 0xFF000000) != 0) gfx.drawRoundedRect(absX, absY, width, height, effMain, backgroundColor);
         for (int i = 0; i < wings.size(); i++) {
             WingEntry entry = wings.get(i);
             GuiPanel w = entry.wing;
@@ -220,23 +262,23 @@ public class GuiUnionPanel extends GuiPanel {
     @Override
     protected void renderChildren(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
         super.renderChildren(gfx, mouseX, mouseY, partialTicks);
-        for (int i = 0; i < wings.size(); i++) {
-            wings.get(i).wing.render(gfx, mouseX, mouseY, partialTicks);
-        }
+        for (int i = 0; i < wings.size(); i++) wings.get(i).wing.render(gfx, mouseX, mouseY, partialTicks);
     }
 
     @Override
     protected boolean dispatchChildrenMouseClick(int mouseX, int mouseY, int mouseButton) {
-        for (int i = wings.size() - 1; i >= 0; i--) {
-            if (wings.get(i).wing.onMouseClick(mouseX, mouseY, mouseButton)) return true;
+        List<WingEntry> snap = wings.isEmpty() ? Collections.emptyList() : new ArrayList<>(wings);
+        for (int i = snap.size() - 1; i >= 0; i--) {
+            if (snap.get(i).wing.onMouseClick(mouseX, mouseY, mouseButton)) return true;
         }
         return super.dispatchChildrenMouseClick(mouseX, mouseY, mouseButton);
     }
 
     @Override
     protected boolean dispatchChildrenMouseRelease(int mouseX, int mouseY, int state, GuiComponent skip) {
-        for (int i = wings.size() - 1; i >= 0; i--) {
-            GuiPanel w = wings.get(i).wing;
+        List<WingEntry> snap = wings.isEmpty() ? Collections.emptyList() : new ArrayList<>(wings);
+        for (int i = snap.size() - 1; i >= 0; i--) {
+            GuiPanel w = snap.get(i).wing;
             if (w != skip && w.onMouseRelease(mouseX, mouseY, state)) return true;
         }
         return super.dispatchChildrenMouseRelease(mouseX, mouseY, state, skip);
@@ -244,24 +286,27 @@ public class GuiUnionPanel extends GuiPanel {
 
     @Override
     protected boolean dispatchChildrenMouseDrag(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
-        for (int i = wings.size() - 1; i >= 0; i--) {
-            if (wings.get(i).wing.onMouseDrag(mouseX, mouseY, clickedMouseButton, timeSinceLastClick)) return true;
+        List<WingEntry> snap = wings.isEmpty() ? Collections.emptyList() : new ArrayList<>(wings);
+        for (int i = snap.size() - 1; i >= 0; i--) {
+            if (snap.get(i).wing.onMouseDrag(mouseX, mouseY, clickedMouseButton, timeSinceLastClick)) return true;
         }
         return super.dispatchChildrenMouseDrag(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
     }
 
     @Override
     protected boolean dispatchChildrenKeyPress(char typedChar, int keyCode) {
-        for (int i = wings.size() - 1; i >= 0; i--) {
-            if (wings.get(i).wing.onKeyPress(typedChar, keyCode)) return true;
+        List<WingEntry> snap = wings.isEmpty() ? Collections.emptyList() : new ArrayList<>(wings);
+        for (int i = snap.size() - 1; i >= 0; i--) {
+            if (snap.get(i).wing.onKeyPress(typedChar, keyCode)) return true;
         }
         return super.dispatchChildrenKeyPress(typedChar, keyCode);
     }
 
     @Override
     protected boolean dispatchChildrenMouseScroll(int mouseX, int mouseY, int wheel, GuiComponent skip) {
-        for (int i = wings.size() - 1; i >= 0; i--) {
-            GuiPanel w = wings.get(i).wing;
+        List<WingEntry> snap = wings.isEmpty() ? Collections.emptyList() : new ArrayList<>(wings);
+        for (int i = snap.size() - 1; i >= 0; i--) {
+            GuiPanel w = snap.get(i).wing;
             if (w != skip && w.onMouseScroll(mouseX, mouseY, wheel)) return true;
         }
         return super.dispatchChildrenMouseScroll(mouseX, mouseY, wheel, skip);
@@ -270,8 +315,7 @@ public class GuiUnionPanel extends GuiPanel {
     @Override
     public void handleMouseInput() throws IOException {
         super.handleMouseInput();
-        for (int i = 0; i < wings.size(); i++) {
-            wings.get(i).wing.handleMouseInput();
-        }
+        List<WingEntry> snap = wings.isEmpty() ? Collections.emptyList() : new ArrayList<>(wings);
+        for (int i = 0; i < snap.size(); i++) snap.get(i).wing.handleMouseInput();
     }
 }

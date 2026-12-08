@@ -29,7 +29,7 @@ public final class FocusManager {
                 focusedComponent.onFocusLost();
             }
             focusedComponent = component;
-            UIInput.setRepeatEventsEnabled(focusedComponent instanceof GuiTextInput);
+            UIInput.setRepeatEventsEnabled(focusedComponent != null && focusedComponent.wantsKeyRepeat());
             if (component != null) {
                 component.onFocusGained();
             }

@@ -63,9 +63,10 @@ public class GuiModelRender extends GuiComponent {
             return;
         }
         if (entity != null) {
+            int entityBaseY = absY + Math.round(height * 0.92f);
             gfx.pushClip(absX, absY, width, height);
             try {
-                gfx.renderCustom(client -> renderEntityModel(gfx, client, centerX, centerY, mouseX, mouseY, partialTicks));
+                gfx.renderCustom(client -> renderEntityModel(gfx, client, centerX, entityBaseY, mouseX, mouseY, partialTicks));
             } finally {
                 gfx.popClip();
             }
