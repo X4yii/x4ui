@@ -4,6 +4,7 @@ import com.x4yi.x4ui.api.client.gui.IGraphics;
 import com.x4yi.x4ui.client.gui.base.GuiBaseScreen;
 import com.x4yi.x4ui.client.gui.component.GuiButton;
 import com.x4yi.x4ui.client.gui.component.GuiComponent;
+import com.x4yi.x4ui.client.gui.component.GuiProgressBar;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.MathHelper;
@@ -279,6 +280,41 @@ public class DefaultTheme implements ITheme {
         gfx.drawRect(trackX, trackY, trackWidth, trackHeight, theme.getScrollbarTrackColor());
         int color = dragging ? theme.getPrimaryColor() : (hovered ? theme.getScrollbarThumbHoverColor() : theme.getScrollbarThumbColor());
         gfx.drawRect(trackX, thumbY, trackWidth, thumbHeight, color);
+    }
+
+    @Override
+    public void drawProgressBar(IGraphics gfx, int x, int y, int width, int height, float progress,
+                                GuiProgressBar.Direction direction, int customBgColor, int customFillColor) {
+        paintProgressBar(this, gfx, x, y, width, height, progress, direction, customBgColor, customFillColor);
+    }
+
+    static void paintProgressBar(ITheme theme, IGraphics gfx, int x, int y, int width, int height, float progress,
+                                 GuiProgressBar.Direction direction, int customBgColor, int customFillColor) {
+        if (width <= 0 || height <= 0) return;
+        int bg = customBgColor != 0 ? customBgColor : theme.getSliderTrackColor();
+        int fill = customFillColor != 0 ? customFillColor : theme.getSliderFillColor();
+        if ((bg & 0xFF000000) != 0) {
+            gfx.drawRect(x, y, width, height, bg);
+        }
+        float clamped = Float.isFinite(progress) ? Math.max(0.0f, Math.min(1.0f, progress)) : 0.0f;
+        if (clamped <= 0.0f) return;
+        GuiProgressBar.Direction dir = direction != null ? direction : GuiProgressBar.Direction.LEFT_TO_RIGHT;
+        int fillW = Math.round(width * clamped);
+        int fillH = Math.round(height * clamped);
+        switch (dir) {
+            case LEFT_TO_RIGHT:
+                if (fillW > 0) gfx.drawRect(x, y, fillW, height, fill);
+                break;
+            case RIGHT_TO_LEFT:
+                if (fillW > 0) gfx.drawRect(x + width - fillW, y, fillW, height, fill);
+                break;
+            case BOTTOM_TO_TOP:
+                if (fillH > 0) gfx.drawRect(x, y + height - fillH, width, fillH, fill);
+                break;
+            case TOP_TO_BOTTOM:
+                if (fillH > 0) gfx.drawRect(x, y, width, fillH, fill);
+                break;
+        }
     }
 
     @Override

@@ -4,6 +4,7 @@ import com.x4yi.x4ui.api.client.font.IFont;
 import com.x4yi.x4ui.api.client.gui.IGraphics;
 import com.x4yi.x4ui.client.gui.component.GuiButton;
 import com.x4yi.x4ui.client.gui.component.GuiComponent;
+import com.x4yi.x4ui.client.gui.component.GuiProgressBar;
 import com.x4yi.x4ui.impl.client.font.VanillaFont;
 
 import java.util.List;
@@ -41,6 +42,8 @@ public interface ITheme {
     default int getTextInputTextColor() { return getTextColor(); }
     int getToggleOnColor();
     int getToggleOffColor();
+
+    default boolean hasPanelTextShadow() { return true; }
 
     default IFont getFont() { return VanillaFont.INSTANCE; }
     default IFont getTitleFont() { return getFont(); }
@@ -85,5 +88,10 @@ public interface ITheme {
     default void drawScrollbar(IGraphics gfx, int trackX, int trackY, int trackWidth, int trackHeight,
                                int thumbY, int thumbHeight, boolean hovered, boolean dragging) {
         DefaultTheme.paintScrollbar(this, gfx, trackX, trackY, trackWidth, trackHeight, thumbY, thumbHeight, hovered, dragging);
+    }
+
+    default void drawProgressBar(IGraphics gfx, int x, int y, int width, int height, float progress,
+                                 GuiProgressBar.Direction direction, int customBgColor, int customFillColor) {
+        DefaultTheme.paintProgressBar(this, gfx, x, y, width, height, progress, direction, customBgColor, customFillColor);
     }
 }
