@@ -12,6 +12,7 @@ import net.minecraft.util.math.MathHelper;
 
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public class GuiTextInput extends GuiComponent {
     private final TextEditBuffer buffer = new TextEditBuffer();
@@ -28,6 +29,9 @@ public class GuiTextInput extends GuiComponent {
     protected BiFunction<Character, Integer, Boolean> keyInterceptor = null;
     protected boolean borderless = false;
     protected int customBackgroundColor = 0x80000000;
+    protected Predicate<String> validator = null;
+    protected boolean passwordMode = false;
+    protected char passwordChar = '*';
 
     public GuiTextInput(int x, int y, int width, int height) {
         super(x, y, width, height);
@@ -83,6 +87,15 @@ public class GuiTextInput extends GuiComponent {
     public GuiTextInput onKeyIntercept(BiFunction<Character, Integer, Boolean> interceptor) { this.keyInterceptor = interceptor; return this; }
     public GuiTextInput withBorderless(boolean borderless) { this.borderless = borderless; return this; }
     public GuiTextInput withCustomBackgroundColor(int argb) { this.customBackgroundColor = argb; return this; }
+    public GuiTextInput withValidator(Predicate<String> validator) { this.validator = validator; return this; }
+    public GuiTextInput withPasswordMode(boolean passwordMode) { this.passwordMode = passwordMode; return this; }
+    public GuiTextInput withPasswordChar(char maskChar) { this.passwordChar = maskChar; return this; }
+    public boolean isPasswordMode() { return passwordMode; }
+
+    @Override
+    public boolean wantsKeyRepeat() {
+        return true;
+    }
 
     @Override public GuiTextInput withPercentWidth(float percentWidth) { super.withPercentWidth(percentWidth); return this; }
     @Override public GuiTextInput withSize(int width, int height) { super.withSize(width, height); return this; }
@@ -90,9 +103,36 @@ public class GuiTextInput extends GuiComponent {
     public void setText(String text) { setTextInternal(text, true); }
 
     private void setTextInternal(String text, boolean propagateToState) {
-        buffer.setText(text);
+        String candidate = text != null ? text : "";
+        if (validator != null && !validator.test(candidate)) {
+            return;
+        }
+        buffer.setText(candidate);
         clampScrollOffset();
         notifyTextChanged(propagateToState);
+    }
+
+    private boolean applyValidatedEdit(java.util.function.BooleanSupplier editAction) {
+        String prevText = buffer.text;
+        int prevCursor = buffer.cursorPosition;
+        int prevSelection = buffer.selectionEnd;
+        if (!editAction.getAsBoolean()) {
+            return false;
+        }
+        if (validator != null && !validator.test(buffer.text)) {
+            buffer.text = prevText;
+            buffer.cursorPosition = prevCursor;
+            buffer.selectionEnd = prevSelection;
+            return false;
+        }
+        return true;
+    }
+
+    private String getDisplayText() {
+        if (!passwordMode || buffer.text.isEmpty()) return buffer.text;
+        char[] masked = new char[buffer.text.length()];
+        java.util.Arrays.fill(masked, passwordChar);
+        return new String(masked);
     }
 
     private void notifyTextChanged(boolean propagateToState) {
@@ -177,15 +217,16 @@ public class GuiTextInput extends GuiComponent {
         }
         boolean focused = isFocused();
         boolean cursorVisible = focused && cursorBlinkTimer < 0.5f;
+        String displayText = getDisplayText();
         if (borderless) {
-            renderBorderless(gfx, focused, cursorVisible);
+            renderBorderless(gfx, displayText, focused, cursorVisible);
             return;
         }
         getTheme().drawTextInput(gfx, getAbsoluteX(), getAbsoluteY(), width, height,
-                buffer.text, placeholder, lineScrollOffset, buffer.cursorPosition, buffer.selectionEnd, focused, cursorVisible);
+                displayText, placeholder, lineScrollOffset, buffer.cursorPosition, buffer.selectionEnd, focused, cursorVisible);
     }
 
-    private void renderBorderless(IGraphics gfx, boolean focused, boolean cursorVisible) {
+    private void renderBorderless(IGraphics gfx, String displayText, boolean focused, boolean cursorVisible) {
         int ax = getAbsoluteX();
         int ay = getAbsoluteY();
         if (customBackgroundColor != 0) {
@@ -195,13 +236,14 @@ public class GuiTextInput extends GuiComponent {
         int textY = ay + (height - fontHeight) / 2;
         int textX = ax + UIConstants.TEXT_INPUT_PADDING_X;
         int innerWidth = Math.max(1, width - UIConstants.TEXT_INPUT_INNER_MARGIN);
-        int textColor = getTheme().getTextInputTextColor();
-        if (buffer.text.isEmpty() && !focused && !placeholder.isEmpty()) {
-            gfx.drawString(gfx.trimStringToWidth(placeholder, innerWidth), textX, textY, 0xFF909090, true);
+        ITheme theme = getTheme();
+        int textColor = theme.getTextInputTextColor();
+        if (displayText.isEmpty() && !focused && !placeholder.isEmpty()) {
+            gfx.drawString(gfx.trimStringToWidth(placeholder, innerWidth), textX, textY, theme.getDisabledTextColor(), true);
             return;
         }
-        int scroll = MathHelper.clamp(lineScrollOffset, 0, buffer.text.length());
-        String visibleText = gfx.trimStringToWidth(buffer.text.substring(scroll), innerWidth);
+        int scroll = MathHelper.clamp(lineScrollOffset, 0, displayText.length());
+        String visibleText = gfx.trimStringToWidth(displayText.substring(scroll), innerWidth);
         int cursorRel = buffer.cursorPosition - scroll;
         int selEndRel = buffer.selectionEnd - scroll;
         if (buffer.selectionEnd != buffer.cursorPosition) {
@@ -210,13 +252,14 @@ public class GuiTextInput extends GuiComponent {
             if (selStart != selEnd) {
                 int startX = textX + gfx.getStringWidth(visibleText.substring(0, selStart));
                 int endX = textX + gfx.getStringWidth(visibleText.substring(0, selEnd));
-                gfx.drawRect(startX, textY - 1, endX - startX, fontHeight + 2, 0x803388FF);
+                int selColor = (theme.getPrimaryColor() & 0x00FFFFFF) | 0x80000000;
+                gfx.drawRect(startX, textY - 1, endX - startX, fontHeight + 2, selColor);
             }
         }
         gfx.drawString(visibleText, textX, textY, textColor, true);
         if (cursorVisible && cursorRel >= 0 && cursorRel <= visibleText.length()) {
             int cursorX = textX + gfx.getStringWidth(visibleText.substring(0, cursorRel));
-            if (buffer.cursorPosition < buffer.text.length()) {
+            if (buffer.cursorPosition < displayText.length()) {
                 gfx.drawRect(cursorX, textY - 1, 1, fontHeight + 2, textColor);
             } else {
                 gfx.drawString("_", cursorX, textY, textColor, true);
@@ -287,18 +330,19 @@ public class GuiTextInput extends GuiComponent {
             clampScrollOffset();
             return true;
         } else if (UIInput.isKeyComboCtrlC(keyCode)) {
-            if (buffer.hasSelection()) UIInput.setClipboardString(buffer.getSelectedText());
+            if (!passwordMode && buffer.hasSelection()) UIInput.setClipboardString(buffer.getSelectedText());
             return true;
         } else if (UIInput.isKeyComboCtrlV(keyCode)) {
-            if (buffer.writeText(UIInput.getClipboardString())) {
+            String clip = UIInput.getClipboardString();
+            if (applyValidatedEdit(() -> buffer.writeText(clip))) {
                 clampScrollOffset();
                 notifyTextChanged(true);
             }
             return true;
         } else if (UIInput.isKeyComboCtrlX(keyCode)) {
             if (buffer.hasSelection()) {
-                UIInput.setClipboardString(buffer.getSelectedText());
-                if (buffer.writeText("")) {
+                if (!passwordMode) UIInput.setClipboardString(buffer.getSelectedText());
+                if (applyValidatedEdit(() -> buffer.writeText(""))) {
                     clampScrollOffset();
                     notifyTextChanged(true);
                 }
@@ -313,13 +357,13 @@ public class GuiTextInput extends GuiComponent {
         }
         switch (keyCode) {
             case KeyCodes.BACKSPACE:
-                if (UIInput.isCtrlDown() ? buffer.deleteWords(-1) : buffer.deleteFromCursor(-1)) {
+                if (applyValidatedEdit(() -> UIInput.isCtrlDown() ? buffer.deleteWords(-1) : buffer.deleteFromCursor(-1))) {
                     clampScrollOffset();
                     notifyTextChanged(true);
                 }
                 return true;
             case KeyCodes.DELETE:
-                if (UIInput.isCtrlDown() ? buffer.deleteWords(1) : buffer.deleteFromCursor(1)) {
+                if (applyValidatedEdit(() -> UIInput.isCtrlDown() ? buffer.deleteWords(1) : buffer.deleteFromCursor(1))) {
                     clampScrollOffset();
                     notifyTextChanged(true);
                 }
@@ -346,7 +390,8 @@ public class GuiTextInput extends GuiComponent {
                 return true;
             default:
                 if (ChatAllowedCharacters.isAllowedCharacter(typedChar)) {
-                    if (buffer.writeText(Character.toString(typedChar))) {
+                    String ch = Character.toString(typedChar);
+                    if (applyValidatedEdit(() -> buffer.writeText(ch))) {
                         clampScrollOffset();
                         notifyTextChanged(true);
                     }

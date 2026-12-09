@@ -20,6 +20,8 @@ public class GuiPanorama extends GuiComponent {
     private float rotationSpeed = 4.0f;
     private int overlayTopColor = 0x80FFFFFF;
     private int overlayBottomColor = 0x00FFFFFF;
+    private int bottomShadeTopColor = 0x00000000;
+    private int bottomShadeBottomColor = 0x80000000;
     private boolean drawOverlay = true;
     private boolean drawBottomShade = true;
 
@@ -50,12 +52,18 @@ public class GuiPanorama extends GuiComponent {
         this.overlayTopColor = topArgb;
         this.overlayBottomColor = bottomArgb;
         this.drawOverlay = (topArgb != 0 || bottomArgb != 0);
-        this.drawBottomShade = false;
         return this;
     }
 
     public GuiPanorama withBottomShade(boolean enabled) {
         this.drawBottomShade = enabled;
+        return this;
+    }
+
+    public GuiPanorama withBottomShade(int topArgb, int bottomArgb) {
+        this.bottomShadeTopColor = topArgb;
+        this.bottomShadeBottomColor = bottomArgb;
+        this.drawBottomShade = (topArgb != 0 || bottomArgb != 0);
         return this;
     }
 
@@ -81,7 +89,7 @@ public class GuiPanorama extends GuiComponent {
             gfx.drawGradient(ax, ay, width, height, overlayTopColor, overlayBottomColor);
         }
         if (drawBottomShade) {
-            gfx.drawGradient(ax, ay, width, height, 0x00000000, 0x80000000);
+            gfx.drawGradient(ax, ay, width, height, bottomShadeTopColor, bottomShadeBottomColor);
         }
     }
 }
